@@ -1,5 +1,7 @@
 //! Several vCPUs in one process, which run the same translated code on the same memory.
 
+use std::mem::take;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst, fence};
 
 use by_hand::Translator;
@@ -36,6 +38,12 @@ pub(crate) struct Machine {
     pub(crate) entered: AtomicUsize,
     /// How many atomic accesses were done by hand.
     pub(crate) by_hand: AtomicUsize,
+    /// Where the store-exclusives were that went the strict way: the instruction, the address, and what they stored.
+    pub(crate) exchanged: Mutex<Vec<(u64, u64, u128)>>,
+    /// Where [`Meanwhile::Changes`] puts what.
+    pub(crate) change: (u64, u64),
+    /// How many store-exclusives failed as others had stored something.
+    pub(crate) refused: AtomicUsize,
 }
 
 /// What another vCPU has done to the unit when the interrupt of one comes.
@@ -48,6 +56,8 @@ pub(crate) enum Meanwhile {
     Nothing,
     /// The page's units are dropped, the one that the vCPU is in too.
     Drops,
+    /// Another one has stored something, and put back what the vCPU's pair is about. There is no interrupt.
+    Changes,
     /// There is a stop where each way of a conditional branch begins, and no interrupt: the vCPU goes on one instruction at a time, and
     /// goes by the stops that it comes to.
     Stops,
@@ -68,6 +78,9 @@ struct Vm<'a> {
     stops: bool,
     /// How many it has come to.
     passed: usize,
+    is_strict: bool,
+    /// Another one has stored something since this was last asked.
+    is_changed: bool,
     /// What is to be true where the interrupt is taken.
     check: &'a dyn Fn(&Cpu),
 }
@@ -85,6 +98,9 @@ impl Machine {
             passed: AtomicUsize::new(0),
             entered: AtomicUsize::new(0),
             by_hand: AtomicUsize::new(0),
+            exchanged: Mutex::default(),
+            change: (0, 0),
+            refused: AtomicUsize::new(0),
         }
     }
 
@@ -116,6 +132,8 @@ impl Machine {
             interrupted: false,
             stops: false,
             passed: 0,
+            is_strict: false,
+            is_changed: false,
             check,
         };
         let stopped = Runtime::new(&self.cache, &self.code, &self.plan, number)
@@ -154,6 +172,14 @@ impl Host for Vm<'_> {
                 self.interrupt_in = None;
                 match self.machine.meanwhile {
                     Meanwhile::Nothing => {}
+                    Meanwhile::Changes => {
+                        let (place, value) = self.machine.change;
+                        // SAFETY: the test's own memory, at a multiple of 8, which nobody else reads now.
+                        unsafe { (place as *mut u64).write_volatile(value) };
+                        self.is_changed = true;
+                        frame.eflags &= !Frame::TRAP;
+                        break;
+                    }
                     Meanwhile::Drops => {
                         self.machine.cache.drop_frame(0);
                     }
@@ -286,16 +312,31 @@ impl Memory for Vm<'_> {
         Err(va)
     }
 
+    /// The next exchange is that of a store-exclusive that doesn't go by the value alone.
+    fn is_kept_alone(&mut self) -> bool {
+        let is_alone = !take(&mut self.is_changed);
+        self.is_strict = is_alone;
+        if !is_alone {
+            self.machine.refused.fetch_add(1, SeqCst);
+        }
+        is_alone
+    }
+
     /// The programs' memory is the test's own, at the same address.
     fn exchange(
         &mut self,
-        _: &Vcpu,
+        vcpu: &Vcpu,
         va: u64,
         bytes: usize,
         old: u128,
         new: u128,
     ) -> Result<u128, Undone> {
         self.machine.by_hand.fetch_add(1, SeqCst);
+        if take(&mut self.is_strict)
+            && let Ok(mut exchanged) = self.machine.exchanged.lock()
+        {
+            exchanged.push((vcpu.cpu.pc, va, new));
+        }
         // SAFETY: the programs reach nothing but a `Shared`, whose size is a multiple of 16 bytes, as its place is.
         Ok(unsafe { runtime::exchange(va as *mut u8, bytes, old, new) })
     }
