@@ -11,10 +11,16 @@ use el1::psci;
 use state::{Cpu, Private, Shown, Vcpu};
 use unit::{Ctx, Stub};
 
-use crate::asm::{Alu, Asm, Cc, Mem, Near, RAX, RCX, RDX, RSP, Rm, Shift, Width};
+use crate::asm::{Alu, Asm, Cc, Mem, Near, RAX, RCX, RDX, RSP, Rm, Shift, Width, Xmm};
 use crate::emit::{Away, Done, Emitter, Test, Uncovered};
 use crate::region::is_call;
 use crate::system::DC_ZVA;
+use crate::vop::{VMOVD, VPOR, VPTEST};
+
+/// One of the places that together are FPSR.QC.
+fn qc(n: usize) -> Mem {
+    Mem::state(offset_of!(Cpu, qc) + 16 * n)
+}
 
 /// The register that an instruction signs or authenticates a pointer with. As that gives the pointer itself, nobody reads the
 /// register, and a MOVK in front of it counts on that: signing in earnest takes the instruction out of this list.
@@ -312,13 +318,16 @@ impl Emitter<'_> {
         self.asm.alu(Width::B32, Alu::Or, RAX, RCX);
         let sum = Mem::state(offset_of!(Cpu, fpsr));
         self.asm.alu(Width::B32, Alu::Or, RAX, sum);
-        let [low, high] = [0, 8].map(|half| Mem::state(offset_of!(Cpu, qc) + half));
-        self.asm.mov(Width::B64, RCX, low);
-        self.asm.alu(Width::B64, Alu::Or, RCX, high);
-        // The carry is whether that is not 0, and then it is -1.
-        self.asm.neg(Width::B64, RCX);
-        self.asm.alu(Width::B32, Alu::Sbb, RCX, RCX);
-        self.asm.alu_imm(Width::B32, Alu::And, RCX, Cpu::QC as i32);
+        let [any, ..] = self.vector_scratch();
+        self.asm.vector_load(any, qc(0));
+        for n in 1..Cpu::QCS {
+            self.asm.vector(VPOR, any, any, qc(n));
+        }
+        self.asm.mov_imm(RCX, 0);
+        self.asm.vector_flags(VPTEST, any, any);
+        self.asm.set(Cc::Ne, RCX);
+        self.asm
+            .shift(Width::B32, Shift::Shl, RCX, Cpu::QC.trailing_zeros() as u8);
         self.asm.alu(Width::B32, Alu::Or, RAX, RCX);
     }
 
@@ -342,9 +351,13 @@ impl Emitter<'_> {
         self.asm.alu_imm(Width::B32, Alu::And, RCX, Cpu::QC as i32);
         self.asm
             .store(Width::B32, Mem::state(offset_of!(Cpu, fpsr)), RAX);
-        let [low, high] = [0, 8].map(|half| Mem::state(offset_of!(Cpu, qc) + half));
-        self.asm.store(Width::B64, low, RCX);
-        self.asm.store_imm(Width::B64, high, 0);
+        let [none, ..] = self.vector_scratch();
+        self.vector_set(none, 0);
+        for n in 1..Cpu::QCS {
+            self.asm.vector_store_all(qc(n), none);
+        }
+        self.asm.vector_from(VMOVD, Width::B32, none, Xmm(0), RCX);
+        self.asm.vector_store_all(qc(0), none);
         let noted = Mem::state(offset_of!(Cpu, scratch));
         self.asm.store_mxcsr(noted);
         self.asm.test_imm(Width::B32, noted, NOTED);

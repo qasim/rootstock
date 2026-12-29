@@ -283,6 +283,8 @@ pub(crate) struct Emitter<'a> {
     low: Cell<Lows>,
     /// For each register the row that wrote it last, and the last row that counts on its zeros from 32 or 64 on because that left them.
     cleared: [Cleared; 32],
+    /// Which of [`Cpu::qc`] the next saturating instruction adds to.
+    pub(crate) next_qc: usize,
     /// Each write of a vector register, with the row of the one before it and its own.
     written: Vec<(V, u32, u32)>,
     /// The words whose addresses may have a tag, and a bit for each base register that such an address was
@@ -412,6 +414,7 @@ impl<'a> Emitter<'a> {
             lows: lone::lows(region),
             low: Cell::new([0; 2]),
             cleared: core::array::from_fn(|_| Cleared::default()),
+            next_qc: 0,
             tagged: &[],
             tagged_bases: 0,
             passed_by: None,
