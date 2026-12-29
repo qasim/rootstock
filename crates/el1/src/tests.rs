@@ -678,6 +678,7 @@ fn paging_gives_the_mmu_what_the_kernel_wrote() {
         ttbr1: its.ttbr1,
         mair: its.mair,
         pa_bits: its.pa_bits,
+        wide: false,
     };
     let regime = Regime::new(&registers).unwrap();
     assert!(regime.on);

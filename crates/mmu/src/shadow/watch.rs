@@ -34,7 +34,7 @@
 //! **Devices** are not seen when they write. A table that something leads to is written by a CPU alone. What a device has
 //! written before that is no matter: nothing here has been compared with it.
 use super::{
-    ABOUT, ADDRESS, ARM_ADDRESS, ARM_GLOBAL, HIGH, Hardware, LARGE, LARGE_BITS, LINE, LINK, NONE,
+    ABOUT, ADDRESS, ARM_ADDRESS, ARM_GLOBAL, Hardware, LARGE, LARGE_BITS, LINE, LINK, NONE,
     NoFrame, PAGE_BITS, PART_OF, PRESENT, SEEN, SPLIT, STATE, Shadow, TOP, USED, USER, View, WORDS,
     WRITE, is_high, many, now, ones, size,
 };
@@ -629,7 +629,7 @@ impl Shadow {
         let mut now = now(h, &mut walker);
         let (mut count, mut lost, mut more) = (0, NONE, false);
         let root = (self.high_root, TOP);
-        view.visit(h, root, 2, HIGH, &mut |word, entry, at| {
+        view.visit(h, root, 2, self.halves.high(), &mut |word, entry, at| {
             if entry & SPLIT == 0 {
                 return;
             }

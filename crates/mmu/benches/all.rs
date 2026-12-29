@@ -336,6 +336,7 @@ fn world(machine: &Machine, kernels: u64, of: u64) -> World<'_> {
             ttbr1: root,
             mair: 0xff,
             pa_bits: 40,
+            wide: false,
         };
         let regime = Regime::new(&registers).unwrap_or_else(|_| fail("no such registers"));
         let key = Key {

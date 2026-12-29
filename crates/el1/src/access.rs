@@ -10,6 +10,8 @@ pub struct Registers {
     pub mair: u64,
     /// The width of physical addresses that the CPU's ID register gives.
     pub pa_bits: u32,
+    /// The high half may have 48 bits of address, as the low one may: a [wide](crate::wide) machine.
+    pub wide: bool,
 }
 
 /// What is asked of a page.

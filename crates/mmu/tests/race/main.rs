@@ -46,7 +46,10 @@ mod tests {
 
     impl Vcpu<'_> {
         fn new(on: On<'_>, shape: Shape) -> Vcpu<'_> {
-            let shadow = Shadow::new(&on, shape, on.cpu, Some(RESERVED));
+            let mut shadow = Shadow::new(&on, shape, on.cpu, Some(RESERVED));
+            if on.step().wide {
+                shadow.widen(&on);
+            }
             let regime = on.step().guest.spaces[0].regime;
             let mut v = Vcpu {
                 on,
@@ -120,6 +123,9 @@ mod tests {
                 (false, true, false),
                 (false, true, true),
             ][kind];
+            let is_wide = on.step().wide;
+            // PAN is none of the CPU's business in a wide machine.
+            let ac = ac && (user || !is_wide);
             let what = Use {
                 space,
                 va,
@@ -131,7 +137,8 @@ mod tests {
             for _ in 0..300 {
                 self.boundary();
                 let limited = on.step().broken != Broken::LowEnd;
-                if kind == 3 && limited && va >= self.shadow.low_end() {
+                let is_others = is_wide && !self.shadow.parts_of((va >> 39) as usize % 512)[0];
+                if kind == 3 && limited && (va >= self.shadow.low_end() || is_others) {
                     self.shadow.close(&on);
                     if self.by_hand(&regime, what, false) {
                         return;
@@ -611,6 +618,16 @@ mod tests {
                 let filled = self
                     .shadow
                     .fill(&on, regime, va, Access::Read, false, false);
+                // As the kernel's own pages of the low half are in a wide machine.
+                if let Ok(Filled::ByHand(leaf)) = filled
+                    && on.step().wide
+                {
+                    if leaf.at(va) != pa {
+                        on.step()
+                            .fail("a CPU's own page is found where it was before its TLBI");
+                    }
+                    return;
+                }
                 assert_eq!(filled, Ok(Filled::Mapped));
             }
             self.on.step().fail("a load never gets done");
@@ -744,7 +761,7 @@ mod tests {
     }
 
     /// One run. What went wrong, or how much happened.
-    fn run(seed: u64, broken: Broken, trace: bool) -> Result<(Counts, u64), String> {
+    fn run(seed: u64, wide: bool, broken: Broken, trace: bool) -> Result<(Counts, u64), String> {
         let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
         let shape = Shape {
             cpus: 2 + random.below(3),
@@ -769,7 +786,7 @@ mod tests {
         let guest = Guest::new(&mut random, spaces, shape.cpus);
         let (tables, tags) = (guest.first_tables(), random.one_in(2));
         let machine = Machine::new(random, rates, broken, tags, shape, guest);
-        machine.world().tables = tables;
+        (machine.world().tables, machine.world().wide) = (tables, wide);
         if trace {
             machine.world().trace = Some(std::collections::VecDeque::new());
         }
@@ -820,7 +837,13 @@ mod tests {
     type Failures = BTreeMap<String, (u64, u64)>;
 
     /// Runs `count` seeds on all cores, or until one fails unless `all` are to run.
-    fn search(from: u64, count: u64, broken: Broken, all: bool) -> (Failures, Counts, u64) {
+    fn search(
+        from: u64,
+        count: u64,
+        wide: bool,
+        broken: Broken,
+        all: bool,
+    ) -> (Failures, Counts, u64) {
         let next = AtomicU64::new(from);
         let result = Mutex::new((Failures::new(), Counts::default(), 0));
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -832,7 +855,7 @@ mod tests {
                         if seed >= from + count {
                             return;
                         }
-                        let end = run(seed, broken, false);
+                        let end = run(seed, wide, broken, false);
                         let mut result = result.lock().unwrap();
                         match end {
                             Ok((counts, steps)) => {
@@ -858,13 +881,27 @@ mod tests {
 
     #[test]
     fn no_access_goes_where_a_finished_dsb_forbids() {
+        look_for_one_that_does(false);
+    }
+
+    #[test]
+    fn no_access_of_a_wide_machine_does_either() {
+        look_for_one_that_does(true);
+    }
+
+    fn look_for_one_that_does(wide: bool) {
         let (from, count) = seeds();
-        let (failures, counts, steps) =
-            search(from, count, Broken::Nothing, setting("RACE_ALL", 0) != 0);
+        let (failures, counts, steps) = search(
+            from,
+            count,
+            wide,
+            Broken::Nothing,
+            setting("RACE_ALL", 0) != 0,
+        );
         println!("{count} runs, {steps} steps, {counts:?}");
         if setting("RACE_TRACE", 0) != 0 {
             for (_, seed) in failures.values() {
-                let _ = run(*seed, Broken::Nothing, true);
+                let _ = run(*seed, wide, Broken::Nothing, true);
             }
         }
         assert!(
@@ -898,7 +935,7 @@ mod tests {
             Broken::Held,
             Broken::Writes,
         ] {
-            let (failures, ..) = search(0, 20_000, broken, false);
+            let (failures, ..) = search(0, 20_000, false, broken, false);
             println!("{broken:?}: {failures:?}");
             assert!(!failures.is_empty(), "{broken:?} went unnoticed");
         }

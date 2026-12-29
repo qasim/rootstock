@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use regret::Bound;
 
 use super::watch::Watch;
-use super::{HIGH, Hardware, LARGE, LOW, SPLIT, Shadow, TOP, What};
+use super::{Hardware, LARGE, SPLIT, Shadow, TOP, What};
 use crate::regime::{Half, Regime};
 use crate::walk::{LastTable, Noted, Walker};
 
@@ -211,7 +211,7 @@ impl Shadow {
         let parts = &self.places.parts;
         let half = parts.half.filter(|_| !parts.is_full);
         let Some(half) = half else {
-            self.compare(h, regime, None, HIGH, (true, What::All));
+            self.compare(h, regime, None, self.halves.high(), (true, What::All));
             return;
         };
         let watch = &self.watch;
@@ -251,7 +251,8 @@ impl Shadow {
             .half
             .filter(|_| !parts.is_full && parts.half == regime.low);
         let Some(half) = half else {
-            return self.compare(h, regime, Some(set), LOW, (loaded, What::All));
+            let low = self.halves.low();
+            return self.compare(h, regime, Some(set), low, (loaded, What::All));
         };
         let size = (1 << bits(&half)) - 1;
         let (mut walker, mut gone) = (Walker::new(h, regime), false);
@@ -313,12 +314,13 @@ impl Shadow {
             }
         }
         let root = (self.high_root, TOP);
-        self.view(h).visit(h, root, 2, HIGH, &mut |_, entry, at| {
+        let high = self.halves.high();
+        self.view(h).visit(h, root, 2, high, &mut |_, entry, at| {
             if entry & (LARGE | SPLIT) != 0 {
                 go_by(at);
             }
         });
-        same &= !self.compare(h, regime, None, HIGH, (true, What::Blocks));
+        same &= !self.compare(h, regime, None, high, (true, What::Blocks));
         for upper in &mut upper {
             let old = before.iter().find(|old| old.page == upper.page);
             let old = old.map_or(0, |old| old.state);
@@ -364,6 +366,7 @@ mod tests {
             ttbr1: 1 << 14,
             mair: 0xff,
             pa_bits: 40,
+            wide: false,
         };
         let regime = Regime::new(&registers).unwrap();
         let mut places = Places::new();
