@@ -22,7 +22,8 @@ use core::mem::{offset_of, size_of};
 use cache::Addresses;
 use el1::Trap;
 use runtime::{Access, AfterFault, Frame, Left, Next};
-use state::{BIAS, Cpu, Private, Shown, Vcpu, host::RETURNS, host::STATE};
+use state::host::{ADDED, ADDED_FOR_USERS, RETURNS, STATE};
+use state::{BIAS, Cpu, Private, Shown, Vcpu};
 use unit::{Ctx, Home, Stub};
 
 use crate::counts::{self, What};
@@ -30,7 +31,7 @@ use crate::host::{Monitor, Slot};
 use crate::percpu::{self, GS_WAY, KERNEL_CODE, KERNEL_DATA, USER_CODE, USER_DATA};
 use crate::vcpus::{self, El};
 use crate::x86::*;
-use crate::{alone, code, host, hot, layout, log, traps};
+use crate::{alone, code, host, hot, layout, log, start, traps};
 
 /// What a vCPU keeps for its way back, at a fixed distance from `gs`.
 #[repr(C)]
@@ -461,6 +462,13 @@ pub(crate) unsafe fn enter(vcpu: &mut Vcpu, frame: &mut Frame, open: bool) -> Le
     );
     let trap_flag = if trap { TRAP } else { 0 };
     let eflags = frame.eflags & FLAGS | ALWAYS | INTERRUPTS | access | trap_flag;
+    if start::boot().wide != 0 {
+        frame.gpr[usize::from(ADDED)] = host::added(el == El::El0);
+        // It goes on between the start of a stretch, where the unit loads this itself, and the end.
+        if access != 0 {
+            frame.gpr[usize::from(ADDED_FOR_USERS)] = host::added(true);
+        }
+    }
     let interrupted = [frame.rip, cs, eflags, frame.gpr[usize::from(RETURNS)], ss];
     if way.land.get() == 0 {
         way.land.set(code::land());
@@ -981,6 +989,9 @@ unsafe extern "sysv64" fn to_stop() -> *const [u64; 5] {
     let el = El::of(vcpu.private.ctx);
     gpr[usize::from(STATE)] = state(el);
     way.inside.set(Some(el));
+    if start::boot().wide != 0 {
+        gpr[usize::from(ADDED)] = host::added(el == El::El0);
+    }
     let open = el == El::El1 && !host::closed(vcpu);
     let access = if open { ACCESS } else { 0 };
     let (cs, ss) = segments(el);
@@ -1127,6 +1138,11 @@ fn go_on(
         way.rsp.set(returns);
         return Short::Lookup;
     };
+    if start::boot().wide != 0 {
+        let [r10, ..] = &mut pushed.others;
+        const { assert!(ADDED == 10) };
+        *r10 = host::added(el == El::El0);
+    }
     way.inside.set(Some(el));
     way.to.set(unit);
     way.to_rsp.set(returns);
@@ -1388,6 +1404,9 @@ fn page_fault(number: u32, way: &Way, f: &mut traps::Frame, el: El) -> Back {
         ));
     }
     let write = f.error & WRITE != 0;
+    // SAFETY: the `enter` that this is in does nothing with it until it is back.
+    let host = unsafe { way.host.get().as_ref() };
+    let va = host.map_or(va, |host| host.arm_address(va, el, f.flags & ACCESS != 0));
     let access = Access { va, write };
     short_fault(way, f, el, access).unwrap_or_else(|| leave(way, f, Left::Fault(Some(access))))
 }
@@ -1509,6 +1528,9 @@ fn to_vector(
         return leave(way, f, Left::Stub(Stub::Lookup));
     };
     gpr[usize::from(STATE)] = state(el);
+    if start::boot().wide != 0 {
+        gpr[usize::from(ADDED)] = host::added(false);
+    }
     set_registers(f, gpr);
     assert!(el == El::El1, "an exception leads to EL1");
     way.inside.set(Some(el));

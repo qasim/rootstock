@@ -80,6 +80,8 @@ typedef struct MonitorBoot {
     uint32_t own_cpus;
     /* Not 0 where the CPU leaves the machine for mwait and mwaitx: KVM did not take KVM_X86_DISABLE_EXITS_MWAIT. */
     uint32_t mwait_leaves;
+    uint32_t wide;
+    uint32_t behind;
 } MonitorBoot;
 
 #define MONITOR_LOG_LEN (16384 - 496)
@@ -168,7 +170,7 @@ enum MonitorCall {
 };
 
 static_assert(sizeof(MonitorImageHeader) == 32, "MonitorImageHeader");
-static_assert(sizeof(MonitorBoot) == 392, "MonitorBoot");
+static_assert(sizeof(MonitorBoot) == 400, "MonitorBoot");
 static_assert(offsetof(MonitorBoot, image) == 16, "image");
 static_assert(offsetof(MonitorBoot, shared) == 64, "shared");
 static_assert(offsetof(MonitorBoot, low_base) == 96, "low_base");
@@ -180,6 +182,7 @@ static_assert(offsetof(MonitorBoot, engine) == 192, "engine");
 static_assert(offsetof(MonitorBoot, state) == 368, "state");
 static_assert(offsetof(MonitorBoot, own_cpus) == 384, "own_cpus");
 static_assert(offsetof(MonitorBoot, mwait_leaves) == 388, "mwait_leaves");
+static_assert(offsetof(MonitorBoot, wide) == 392, "wide");
 static_assert(sizeof(MonitorEngineKey) == 40, "MonitorEngineKey");
 static_assert(offsetof(MonitorEngine, key) == 16, "key");
 static_assert(sizeof(MonitorShared) == 16384, "MonitorShared");

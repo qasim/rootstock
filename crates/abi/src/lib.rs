@@ -39,6 +39,9 @@ pub const LOW_END: u64 = 0xfec0_0000;
 /// ARM kernel has nothing at any address of theirs. Linux uses the high half's first ones, from 256 on, for a map of memory and those from
 /// 384 on for its own mappings, macOS the last four.
 pub const MONITOR_SLOTS: Range<u64> = 288..352;
+/// The one that it takes in a wide machine, whose addresses are moved: always the same one, as each access of the ARM system's asks whether
+/// it is for that. It is part 300 of the ARM system's low half and part 298 of its high one, and Linux has nothing in either by itself.
+pub const WIDE_SLOT: u64 = 44;
 /// vCPUs at most, with the monitor's own one.
 pub const MAX_CPUS: u32 = 64;
 /// How far apart the vCPUs' numbers at [`Shared::alive_at`] are, so that no two of them write to one line of a cache.
@@ -168,6 +171,11 @@ pub struct Boot {
     /// Not 0 where the CPU leaves the machine for `mwait` and `mwaitx`, and so doesn't wait in them. The VMM knows it: it asks KVM to have them stay,
     /// and KVM may not offer that. 0 as well from a VMM that says nothing of it.
     pub mwait_leaves: u32,
+    /// Not 0: the ARM kernel may use 48 bits of address in its own half, and not 47 at most. All that this costs falls on such machines alone, so
+    /// it is for kernels that do.
+    pub wide: u32,
+    /// 0.
+    pub behind: u32,
 }
 
 impl Boot {
@@ -398,7 +406,7 @@ pub enum Call {
 
 const _: () = {
     assert!(
-        size_of::<Boot>() == 392 && size_of::<Shared>() == 16384 && size_of::<ImageHeader>() == 32
+        size_of::<Boot>() == 400 && size_of::<Shared>() == 16384 && size_of::<ImageHeader>() == 32
     );
     assert!(
         offset_of!(Boot, image) == 16
@@ -425,7 +433,7 @@ const _: () = {
     assert!(offset_of!(Boot, firmware) == 176);
     assert!(offset_of!(Boot, engine) == 192 && offset_of!(Engine, key) == 16);
     assert!(offset_of!(Boot, state) == 368 && offset_of!(Boot, own_cpus) == 384);
-    assert!(offset_of!(Boot, mwait_leaves) == 388);
+    assert!(offset_of!(Boot, mwait_leaves) == 388 && offset_of!(Boot, wide) == 392);
     assert!(size_of::<EngineKey>() == 40 && offset_of!(EngineKey, key) == 8);
     assert!(
         offset_of!(Shared, raised) == 128

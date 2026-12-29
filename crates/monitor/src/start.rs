@@ -207,7 +207,7 @@ unsafe extern "C" fn first(at: *mut Boot) -> Crossing {
     let boot = &boot;
     // SAFETY: the heap is ours by `abi`, below 4 GiB, and so reachable now.
     unsafe { heap::init(boot.heap) };
-    let layout = Layout::choose();
+    let layout = Layout::choose(boot.wide != 0);
     let tables = match tables(boot, at as u64, &layout) {
         Ok(root) => root,
         Err(paging::Error::Memory) => log::crash(format_args!("the heap is too small")),
