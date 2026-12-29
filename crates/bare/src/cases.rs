@@ -41,6 +41,7 @@ mod kicks;
 mod late;
 mod lock;
 mod lookup;
+mod numbers;
 mod own_page;
 mod page;
 mod pairs;
@@ -101,6 +102,7 @@ pub(crate) fn run(number: usize, name: &str) {
         "late" => late::run(),
         "lookup" => lookup::run(),
         "send" => send::run(),
+        "numbers" => numbers::run(),
         "own-page" => own_page::run(),
         "click" => click::click(),
         "opening" => click::opening(),
