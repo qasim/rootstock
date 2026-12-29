@@ -91,7 +91,12 @@ pub fn reach(vcpu: &Vcpu, inst: &Inst) -> Option<Reach> {
     }
     let access = inst.access()?;
     Some(Reach {
-        va: address(&vcpu.cpu, inst)?,
+        va: match *inst {
+            Inst::LoadLit { off, .. } | Inst::VLoadLit { off, .. } => {
+                vcpu.cpu.pc.wrapping_add_signed(off.into())
+            }
+            _ => address(&vcpu.cpu, inst)?,
+        },
         bytes: access.bytes.into(),
         read: access.load,
         write: access.store,
