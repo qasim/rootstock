@@ -112,8 +112,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, run: cargo xtask check --part 1/2 }
-          - { os: macos-26, run: cargo xtask check --part 2/2 }
           # In one piece: it ends before the Macs do, and what is about to land needs the machines.
           - { os: ubuntu-26.04, run: "cargo nextest run --workspace --release --locked" }
     runs-on: ${{ matrix.os }}

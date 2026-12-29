@@ -1575,3 +1575,117 @@ fn an_integer_without_a_sign_becomes_a_number_whatever_made_it() {
         }
     }
 }
+// TABLE
+#[test]
+fn table_of_help() {
+    use alloc::collections::BTreeSet;
+    let mut rows = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    for (name, words) in forms().into_iter().chain(vector_forms()) {
+        for &word in &words {
+            let inst = decode(word);
+            let Some(fields) = fields(&inst).or_else(|| vector_fields(&inst)) else {
+                continue;
+            };
+            let size = match inst {
+                Inst::Fp1 { size, .. }
+                | Inst::Fp2 { size, .. }
+                | Inst::Fp3 { size, .. }
+                | Inst::Fcmp { size, .. }
+                | Inst::Fccmp { size, .. }
+                | Inst::FcmpZero { size, .. }
+                | Inst::FpToInt { size, .. }
+                | Inst::IntToFp { size, .. } => size,
+                Inst::Fcvt { from, .. } => from,
+                Inst::Bfcvt { .. } => Size::S,
+                _ => lanes_of(&inst).0,
+            };
+            if !matches!(size, Size::S | Size::D) {
+                continue;
+            }
+            let mut registers = [2, 1, 3, 4].into_iter();
+            let mut run = word;
+            for field in &fields {
+                run |= field.with(registers.next().unwrap_or(5));
+            }
+            let general_last = matches!(
+                inst,
+                Inst::Fcmp { .. } | Inst::Fccmp { .. } | Inst::FcmpZero { .. }
+            );
+            if general_last {
+                run = word | fields[0].with(1) | fields.get(1).map_or(0, |f| f.with(3));
+            }
+            let sign = 1u64 << (size.bits() - 1);
+            let inf = power_of_two(size, if size == Size::S { 128 } else { 1024 });
+            let nan = inf | inf >> 1;
+            let one = power_of_two(size, 0);
+            let kinds = [
+                ("2^40", power_of_two(size, 40)),
+                ("-2^40", power_of_two(size, 40) | sign),
+                ("2^70", power_of_two(size, 70)),
+                ("-1", one | sign),
+                ("-3.3", power_of_two(size, 1) | sign | 0x3333),
+                ("inf", inf),
+                ("nan", nan),
+                ("0", 0),
+                ("1", one),
+            ];
+            let many = fields.len() > 2 || (general_last && fields.len() > 1);
+            for (n_is, n) in kinds {
+                for (m_is, m) in if many { &kinds[..] } else { &kinds[..1] } {
+                    let words = [run, 0xf100_0421, 0x54ff_ffc1];
+                    if fields.iter().any(|f| matches!(f, Field::General(_)))
+                        && !matches!(inst, Inst::FpToInt { .. })
+                    {
+                        continue;
+                    }
+                    let plan = Plan::new(Features::default());
+                    let translator = Counting(Translator::new(plan.clone()), 0);
+                    let mut tester = Tester::new(translator, plan).unwrap();
+                    let mut now = State {
+                        x: [0; 31],
+                        sp: 0,
+                        pc: CODE_AT,
+                        nzcv: 0,
+                        v: [0; 32],
+                        fpcr: 0,
+                        fpsr: 0,
+                    };
+                    let all = |x: u64| {
+                        (0..128 / size.bits()).fold(0u128, |a, _| a << size.bits() | u128::from(x))
+                    };
+                    // The accumulator of the general form is x2, so x1 counts.
+                    now.x[1] = 300;
+                    (now.v[1], now.v[3], now.v[4], now.v[2]) =
+                        (all(n), all(*m), all(one), all(one));
+                    let mut memory = Window {
+                        at: WINDOW_AT,
+                        bytes: &mut window,
+                    };
+                    let end = tester.run(&words, &mut now, &mut memory);
+                    let asked = tester.translator().1;
+                    if asked > 100 || end != Outcome::Done {
+                        let with = if many {
+                            format!("{n_is}:{m_is}")
+                        } else {
+                            n_is.to_string()
+                        };
+                        rows.entry(format!("{name} {size:?}")).or_default().insert(
+                            if end == Outcome::Done {
+                                with
+                            } else {
+                                format!("{end:?}")
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for (name, with) in rows {
+        println!(
+            "ROW {name}\t{}",
+            with.into_iter().collect::<Vec<_>>().join(" ")
+        );
+    }
+}

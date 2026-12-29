@@ -21,6 +21,75 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  debian:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      ROOTSTOCK_MONITOR: target/x86_64-unknown-none/dist/monitor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: debian/packages
+          key: debian-${{ hashFiles('scripts/debian/packages') }}
+      - run: scripts/debian/build.sh debian
+      - run: cargo build --locked --profile dist -p monitor --target x86_64-unknown-none
+      - run: cargo build --locked --release -p run-vm --example linux
+      - name: Let this user open /dev/kvm
+        run: sudo chmod 666 /dev/kvm
+      - name: On 1, 2 and 4 vCPUs
+        shell: bash
+        run: |
+          for cpus in 1 2 4; do
+            timeout 10m target/release/examples/linux debian/Image debian/initramfs.cpio --cpus $cpus --memory 3072 \
+              --append "console=ttyAMA0 rdinit=/init panic=-1" < /dev/null | tee log
+            tail -n 5 log | grep --quiet "guest: all is well"
+          done
+
+  kernels:
+    needs: linux
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sudo chmod 666 /dev/kvm; grep -m1 'model name' /proc/cpuinfo
+      - run: sudo apt-get install -qy --no-install-recommends zstd busybox-static cpio
+      - run: bash trial/kernels.sh k
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: linux
+          key: linux-${{ hashFiles('scripts/linux/*') }}
+      - run: ls linux || true
+      - run: cargo build -q --locked --profile dist -p monitor --target x86_64-unknown-none && cargo build -q --locked --release -p run-vm --example linux
+      - run: |
+          for k in k/*.Image; do n=$(basename $k .Image)
+          s=0; ROOTSTOCK_MONITOR=target/x86_64-unknown-none/dist/monitor timeout 60 target/release/examples/linux $k linux/initramfs.cpio --cpus 2 --memory 1024 --append "console=ttyAMA0 earlycon panic=-1" < /dev/null > $n.txt 2>&1 || s=$?
+          echo "KERNEL $n: exit $s, wide $(grep -a -c "goes on as a wide" $n.txt) $(grep -a "Linux version" $n.txt | head -1 | cut -c1-90) | $(tail -n 1 $n.txt)"; grep -a -B2 -A4 "FAILED" $n.txt || true; done
+  numbers:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sudo chmod 666 /dev/kvm; grep -m1 'model name' /proc/cpuinfo
+      - run: |
+          cargo nextest --version || (curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin)
+          cargo test -q -p xlate --lib table_of_help -- --nocapture | grep ROW || true
+          M=target/x86_64-unknown-none/dist/monitor; build() { cargo build -q --locked --profile dist -p monitor --target x86_64-unknown-none; }
+          build; cp $M after; git checkout -q "$(git log --format=%h --grep="Start Debian.s own" -1)" -- crates/xlate/src; build; cp $M before; git checkout -q HEAD -- crates/xlate/src
+          build; cargo xtask case --before before numbers calls 2>&1 | grep -v "monitor: of" | tail -80
+          cargo build -q --locked --release -p run-vm --example linux; bash trial/more.sh "$PWD/before" "$PWD/after" 2>&1 | tail -200
+          true
   # Two small kernels, built from their makers' source. They stay in the cache, which only the workflows here read.
   linux:
     runs-on: ubuntu-26.04
