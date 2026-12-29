@@ -8,6 +8,15 @@ QEMU, must have the same one.
 
 ## Unreleased
 
+Monitor ABI 8, as before.
+
+### Added
+
+- The boot block says how the guest numbers its vCPUs: `cpu_numbers`, until now `reserved`. 0 is as before, by 16, so that vCPU 16 is 0x100. 1 is all in a row, so that vCPU 16 is 0x10, as in macOS's
+  own description of a virtual Mac. With up to 16 vCPUs the two are the same. A monitor that knows the field says so with `MONITOR_NUMBERS_CPUS` in its header, and one from before numbers by 16 without a word. So a program
+  that starts macOS with more than 16 vCPUs has to look for that first. No macOS has been started with more than 16 yet.
+- A line in the log when the guest starts a CPU that the machine doesn't have, with the number that it asked for, and one when the guest resets the machine, with how long after its start.
+
 ## 0.1.0-beta.5 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.4. The state of a suspended machine has the same form as in beta.4, so one that was suspended under
