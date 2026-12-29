@@ -20,7 +20,7 @@ mod on_kvm {
 
     use abi::Span;
     use bare::{CASES, COUNTED, Case, DISK, ENGINE, FAR, FAR_LEN, LOAD, PROGRAMS, RAM, RESTS_AT};
-    use run_vm::{Control, End, Machine, flat};
+    use run_vm::{Control, End, Machine, Wide, flat};
 
     use crate::apart::{against, word};
     use crate::best;
@@ -516,7 +516,9 @@ mod on_kvm {
             len: FAR + FAR_LEN - RAM,
         };
         machine.load.push((LOAD, programs.file.clone()));
-        machine.wide = programs.is_wide;
+        if programs.is_wide {
+            machine.wide = Wide::Always;
+        }
         machine.arm_entry = LOAD;
         machine.arm_x0 = (PROGRAMS.len() + number) as u64;
         if place.is_x86 {

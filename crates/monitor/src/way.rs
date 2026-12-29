@@ -462,7 +462,7 @@ pub(crate) unsafe fn enter(vcpu: &mut Vcpu, frame: &mut Frame, open: bool) -> Le
     );
     let trap_flag = if trap { TRAP } else { 0 };
     let eflags = frame.eflags & FLAGS | ALWAYS | INTERRUPTS | access | trap_flag;
-    if start::boot().wide != 0 {
+    if start::boot().is_wide() {
         frame.gpr[usize::from(ADDED)] = host::added(el == El::El0);
         // It goes on between the start of a stretch, where the unit loads this itself, and the end.
         if access != 0 {
@@ -989,7 +989,7 @@ unsafe extern "sysv64" fn to_stop() -> *const [u64; 5] {
     let el = El::of(vcpu.private.ctx);
     gpr[usize::from(STATE)] = state(el);
     way.inside.set(Some(el));
-    if start::boot().wide != 0 {
+    if start::boot().is_wide() {
         gpr[usize::from(ADDED)] = host::added(el == El::El0);
     }
     let open = el == El::El1 && !host::closed(vcpu);
@@ -1138,7 +1138,7 @@ fn go_on(
         way.rsp.set(returns);
         return Short::Lookup;
     };
-    if start::boot().wide != 0 {
+    if start::boot().is_wide() {
         let [r10, ..] = &mut pushed.others;
         const { assert!(ADDED == 10) };
         *r10 = host::added(el == El::El0);
@@ -1528,7 +1528,7 @@ fn to_vector(
         return leave(way, f, Left::Stub(Stub::Lookup));
     };
     gpr[usize::from(STATE)] = state(el);
-    if start::boot().wide != 0 {
+    if start::boot().is_wide() {
         gpr[usize::from(ADDED)] = host::added(false);
     }
     set_registers(f, gpr);

@@ -19,6 +19,9 @@
 #define MONITOR_MAX_CPUS 64
 #define MONITOR_ALIVE_STEP 64
 #define MONITOR_STATE_LEN 0x40000
+/* In MonitorBoot.wide. Every start and reset begins with the second, if the VMM knows the call "wider". */
+#define MONITOR_WIDE 1
+#define MONITOR_MAY_WIDEN 2
 /* In own_cpus of the image: KVM's leaves of CPUID may be at 0x40000100. */
 #define MONITOR_FINDS_KVM 0x100
 /* There as well: it knows looks_only of the boot's. */
@@ -80,8 +83,9 @@ typedef struct MonitorBoot {
     uint32_t own_cpus;
     /* Not 0 where the CPU leaves the machine for mwait and mwaitx: KVM did not take KVM_X86_DISABLE_EXITS_MWAIT. */
     uint32_t mwait_leaves;
+    /* MONITOR_WIDE, MONITOR_MAY_WIDEN, or 0. */
     uint32_t wide;
-    uint32_t behind;
+    uint32_t free_396;
 } MonitorBoot;
 
 #define MONITOR_LOG_LEN (16384 - 496)
@@ -167,6 +171,8 @@ enum MonitorCall {
     /* place << 8 | count << 16 | this */
     MONITOR_CALL_READ = 10,
     MONITOR_CALL_FITS = 11,
+    /* Park all, then go on from the state in a new monitor with MONITOR_WIDE. It returns at once. */
+    MONITOR_CALL_WIDER = 12,
 };
 
 static_assert(sizeof(MonitorImageHeader) == 32, "MonitorImageHeader");

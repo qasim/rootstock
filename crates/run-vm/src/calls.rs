@@ -28,6 +28,8 @@ pub(crate) enum Asked {
     Log,
     Ready,
     Parked,
+    /// The machine is to go on as a wide one.
+    Wider,
     /// Nothing that the vCPU waits for: a list for the translation file.
     Save,
     /// Of the translation file, at so many places from the first one on.
@@ -50,6 +52,7 @@ impl Asked {
             v if v == Call::Crash as u32 => Asked::Ends(End::Crash),
             v if v == Call::NoState as u32 => Asked::Ends(End::NoState),
             v if v == Call::Fits as u32 => Asked::Ends(End::Fits),
+            v if v == Call::Wider as u32 => Asked::Wider,
             v if v == Call::Refused as u32 => Asked::Ends(End::Refused),
             v if v & 0xff == Call::Read as u32 => Asked::Read {
                 place: v >> 8 & 0xff,

@@ -21,6 +21,11 @@ QEMU, must have the same one.
 - The first start after an update no longer has the host read up to 4 GiB of the translation file ahead that the version before had written and the new
   one can't use.
 
+### Added
+
+- Linux kernels with 48 bits of address start on x86-64, by `run-vm`. Most distributions build their standard arm64 kernel so, and until now you needed another one. In QEMU they
+  are still refused, until reims-vgpu's QEMU knows the call that this needs.
+
 ## 0.1.0-beta.5 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.4. The state of a suspended machine has the same form as in beta.4, so one that was suspended under

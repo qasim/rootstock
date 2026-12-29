@@ -352,6 +352,7 @@ impl Common<'_> {
                     std::thread::sleep(Duration::from_micros(200));
                 }
             }
+            Asked::Wider => self.end(End::Broken("a wide machine for nobody".to_owned())),
             Asked::Save => self.end(End::Broken("a list for no translation file".to_owned())),
             Asked::Read { place, count } => {
                 let what = format!("{count} reads from place {place} on, of no translation file");

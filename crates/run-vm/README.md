@@ -37,19 +37,28 @@ After the kernel and the archive with its first programs come `--cpus N` (2), `-
 kernel's command line, and `--store FILE`, in which translated code is kept for the next start. That file holds the system's code in
 another form.
 
-**Which kernels start.** A kernel's own addresses may have 47 bits. One with 4 KiB pages and 48, as many distributions' standard kernel has, is
-refused as it turns on its page tables, with "this kernel uses 48 bits of address, and Rootstock has 47", and no word on its command line that we tried changes that. One with 16 KiB pages that is built for 52
-bits starts, with 47. It is `CONFIG_ARM64_VA_BITS` in a kernel's configuration:
+**Which kernels start.** A kernel's own addresses may have 48 bits, as those of most distributions' standard kernels have. With 47 or fewer programs run
+faster (README.md of the repository, "Known limits"). One with 16 KiB pages that is built for 52 bits uses 47. It is `CONFIG_ARM64_VA_BITS` in a kernel's configuration:
 
 | Kernel | Pages, bits | |
 |---|---|---|
 | Alpine `vmlinuz-rpi`, 6.18.68 | 4 KiB, 39 | starts |
 | Debian 13 `linux-image-*-arm64-16k`, 6.12.117 | 16 KiB, 52 | starts |
-| Debian 13's installer, OpenWrt 25.12.7 | 4 KiB, 48 | refused |
-| Alpine `vmlinuz-virt` and `vmlinuz-lts`, 7.3.9 | 4 KiB, 48 | not tried: packed in a form that has to be unpacked first |
+| Debian 13 `linux-image-*-arm64`, 6.12.117, the standard one, and its installer's | 4 KiB, 48 | starts |
+| Alpine `vmlinuz-virt` and `vmlinuz-lts`, 7.3.9; Fedora 45, 7.2.11; OpenWrt 25.12.7, 6.12.122 | 4 KiB, 48 | starts |
+| Any with pages of 64 KiB, as Fedora's and Red Hat's `64k` | 64 KiB | doesn't start: the virtual CPU has no such pages, and says so |
 
-The file has to be a flat `Image`; `file` calls that a "Linux kernel ARM64 boot executable Image". Both that start here are, and Debian's is
-inside its package: `ar p linux-image-*-arm64-16k*.deb data.tar.xz | tar xJ --wildcards './boot/*'`. One with `.gz` behind its name has to go through `gunzip`.
+Each of them started a shell and ran the small programs of `cargo xtask vm`. With Debian's standard kernel a whole system is set up once a week
+as well, by its own packages: [scripts/debian](../../scripts/debian/build.sh).
+
+The file has to be a flat `Image`; `file` calls that a "Linux kernel ARM64 boot executable Image". Alpine's `vmlinuz-rpi` is one, and so is Debian's
+inside its package: `ar p linux-image-*-arm64*.deb data.tar.xz | tar xJ --wildcards './boot/*'`. One with `.gz` behind its name has to go through `gunzip`. Alpine's others
+and Fedora's unpack themselves by EFI, which isn't there. Bytes 8 to 15 of such a file say where the packed kernel begins and how long it is, and bytes 24 on by what it is packed, `gzip` for Alpine's and `zstd` for Fedora's:
+
+```sh
+at=$(od -An -tu4 -j8 -N4 vmlinuz-virt) length=$(od -An -tu4 -j12 -N4 vmlinuz-virt)
+tail -c +$((at + 1)) vmlinuz-virt | head -c $((length)) | gunzip > Image    # Fedora's: zstd -d
+```
 
 ## Tests
 
@@ -73,9 +82,9 @@ also have other things that users have: a CPU without AVX-512, one without PCID 
 their own tests have run, on 1 vCPU, and to a shell on 1 and on 4, or both on each number that `ROOTSTOCK_LINUX_CPUS`
 lists (`1,4`). Without it, or if it is empty, the tests whose names begin with `linux_` are left out, and the last line of `cargo xtask vm` says so. On 4 vCPUs Linux has its memory
 from 4 GiB on, as macOS has, and the monitor 1 GiB. No kernel
-is part of this repository: `scripts/linux/build.sh DIRECTORY` makes two small ones and their archive, in some ten minutes, from what kernel.org and
+is part of this repository: `scripts/linux/build.sh DIRECTORY` makes three small ones and their archive, in some fifteen minutes, from what kernel.org and
 Debian publish. What a kernel needs built in: PL011, GICv3, the
-architected timer, PSCI, an initramfs, and 47 bits of address with 16 KiB pages or 39 with 4 KiB. The archive's last
+architected timer, PSCI, and an initramfs. The archive's last
 line on the console is to be `guest: all is well`, and then the machine is switched off. With `guest.shell` on the
 kernel's command line it is to say `guest: shell`, give the console to a shell, and switch off when that ends.
 `ROOTSTOCK_LINUX_STARTS=100 cargo xtask vm to_a_shell --no-capture` starts each kernel so often, types a command every

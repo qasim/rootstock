@@ -2,7 +2,7 @@
 #![cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 #[cfg(test)]
 mod tests {
-    use run_vm::{End, Machine, Outcome, flat};
+    use run_vm::{End, Machine, Outcome, Wide, flat};
     use std::time::Duration;
 
     /// `monitor`'s tests answer to this in place of an ARM system's entry.
@@ -522,6 +522,7 @@ mod tests {
     #[ignore = "needs /dev/kvm and the monitor: cargo xtask vm; in QEMU too"]
     fn a_kernel_with_more_bits_of_address_than_there_are_is_refused_in_one_sentence() {
         let mut machine = Machine::new(monitor());
+        machine.wide = Wide::Never;
         // QEMU has its device tree in the first MiB.
         machine.arm_entry = machine.ram.at + (2 << 20);
         let code = bare::TOO_WIDE.iter().flat_map(|word| word.to_le_bytes());
