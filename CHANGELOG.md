@@ -18,6 +18,8 @@ QEMU, must have the same one.
 
 - Loops of a few instructions, such as those that clear or copy memory, went at half speed where their code happened to lie in two of the CPU's cache lines.
   They no longer do.
+- The first start after an update no longer has the host read up to 4 GiB of the translation file ahead that the version before had written and the new
+  one can't use.
 
 ## 0.1.0-beta.5 - 2026-12-29
 
