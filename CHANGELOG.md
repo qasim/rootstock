@@ -26,6 +26,10 @@ QEMU, must have the same one.
   They no longer do.
 - Cryptography with large numbers, as RSA and elliptic curves have them. In Debian on an AMD EPYC 9V74, OpenSSL signs
   with RSA of 2,048 bits 650 times a second, where it did 496 times, and with P-256 32,800 times, where it did 25,600.
+- Rounding a number that no integer of 32 or 64 bits is near enough to, such as a time in milliseconds, took 0.6 us each time, and takes 1 ns. JavaScriptCore does
+  that for a number that may be an integer. In Bun a turn of a loop with `Math.floor` of such numbers takes 43 ns in place of 1,071, and one with
+  `s = s * 16807 % 2147483647` 34 in place of 653.
+- Four numbers at once to integers without a sign, rounded to the nearest, or with bits behind the point: 1 ns or less, in place of 0.2 us.
 
 ### Added
 
