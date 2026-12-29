@@ -51,6 +51,9 @@ numbers of one place against the other's only.
 `--whole --rounds LINES DIRECTORY [NAME...]` runs each program 50 times in one machine, and gives the time of the first
 rounds and of the 10th to 14th and the 46th to 50th: a system that has long been up must not be slower than a fresh one.
 
+`scripts/programs/compare.sh OTHER PROGRAMS LARGE` times `build` and `compiler`, on one CPU and on four, on this version and on the one in the
+directory `OTHER`, by turns, each with its own tools, so that the two may speak different interfaces. GitHub runs it each night against the last version.
+
 `--whole --one-file LINES DIRECTORY` is a test and measures nothing: the programs run twice with one translation file for
 all of them, and must write what they write in this machine.
 
