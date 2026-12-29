@@ -205,6 +205,31 @@ pub(crate) enum Alu {
     Cmp,
 }
 
+/// Where a line is asked for that an access soon needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ahead {
+    First,
+    Second,
+    Third,
+    /// In the first cache, as this CPU's alone. A CPU without PREFETCHW, one from before Broadwell, does nothing by it.
+    ToWrite,
+}
+
+impl Ahead {
+    /// What PRFM asks for by this number. None: a hint for instructions, or of a kind that this CPU doesn't know.
+    ///
+    /// A line that is read only once is asked for as any other: PREFETCHNTA would keep it out of the second cache.
+    pub(crate) fn of(op: u8) -> Option<Ahead> {
+        match (op >> 3, op >> 1 & 3) {
+            (0, 0) => Some(Ahead::First),
+            (0, 1) => Some(Ahead::Second),
+            (0, 2) => Some(Ahead::Third),
+            (2, 0..=2) => Some(Ahead::ToWrite),
+            _ => None,
+        }
+    }
+}
+
 /// The shifts, by their number in the encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -887,6 +912,17 @@ impl Asm {
     pub(crate) fn lea(&mut self, width: Width, to: Gpr, address: Mem) {
         self.plain(width, &[0x8d], to.0, address.into());
         self.wrote(to);
+    }
+
+    /// Asks for a line. It never faults, and leaves EFLAGS alone.
+    pub(crate) fn prefetch(&mut self, ahead: Ahead, address: Mem) {
+        let (opcode, reg) = match ahead {
+            Ahead::First => (0x18, 1),
+            Ahead::Second => (0x18, 2),
+            Ahead::Third => (0x18, 3),
+            Ahead::ToWrite => (0x0d, 1),
+        };
+        self.plain(Width::B32, &[ESCAPE, opcode], reg, address.into());
     }
 
     /// `to = index << scale`, which leaves EFLAGS alone.

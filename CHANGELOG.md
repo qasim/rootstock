@@ -8,6 +8,11 @@ QEMU, must have the same one.
 
 ## Unreleased
 
+### Changed
+
+- A program that asks for memory ahead of its use gets it, where that was left out before. `zstd` compresses at level 9 with 37 MB/s in place of 24 on a Core i9 of
+  the 13th generation, by its own bench.
+
 ### Fixed
 
 - In all betas before this one, up to 900 KB of what was translated last before a machine shut down could be missing from the translation file, once the

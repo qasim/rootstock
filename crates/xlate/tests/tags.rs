@@ -388,6 +388,50 @@ fn a_fault_tells_the_address_with_its_tag() {
     }
 }
 
+/// Every PRFM of every address, where a page is and where none can be: it does nothing that can be seen.
+#[test]
+fn a_prefetch_neither_faults_nor_changes_anything() {
+    let _alone = alone();
+    const END: u64 = WINDOW_AT + WINDOW_BYTES as u64;
+    for always in [false, true] {
+        let mut bench = Bench::new(always, Features::default()).unwrap();
+        for op in 0..32 {
+            for form in [
+                0xf980_0000, // prfm op, [x0]
+                0xf89f_8000, // prfum op, [x0, #-8]
+                0xf8a2_7800, // prfm op, [x0, x2, lsl #3]
+            ] {
+                for base in [
+                    WINDOW_AT + 1,
+                    END,
+                    END | TAG,
+                    0,
+                    0x00ff_8000_0000_0000,
+                    u64::MAX,
+                ] {
+                    // The flags of 1 less 2 are read behind it.
+                    let words = [0xf100_083f, form | op, 0x9a9f_27e3]; // cmp x1, #2; csinc x3, xzr, xzr, cs
+                    let x = [base, 1, 16];
+                    let (outcome, after, memory) = run(&mut bench, &words, x);
+                    assert_eq!(outcome, Outcome::Done, "{form:#x}, {op}, {base:#x}");
+                    assert_eq!(after.x[..4], [base, 1, 16, 1], "{form:#x}, {op}, {base:#x}");
+                    assert_eq!((after.nzcv, memory), (0x8000_0000, [0; 8]));
+                }
+            }
+        }
+        // prfm op, itself; prfm op, 1 MiB less 4 on, where nothing is
+        for word in (0..32).flat_map(|op| [0xd800_0000 | op, 0xd87f_ffe0 | op]) {
+            let (outcome, after, _) = run(&mut bench, &[word], [1, 2, 3]);
+            assert_eq!(
+                (outcome, &after.x[..4]),
+                (Outcome::Done, &[1, 2, 3, 0][..]),
+                "{word:#x}"
+            );
+        }
+        assert_eq!(bench.counted()[1], 0);
+    }
+}
+
 /// Taking a tag out overwrites EFLAGS.
 #[test]
 fn flags_outlive_an_access_that_takes_a_tag_out() {

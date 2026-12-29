@@ -125,6 +125,16 @@ fn el0(pc: u64, x0: u64) -> Came {
     Came((frame.class() != SVC).then_some(frame))
 }
 
+/// Asks for a line to read and to write, which never is an exception, whatever is there.
+fn asks_for(va: u64) {
+    let came = [
+        probe!("prfm pldl1keep, [x0]", va),
+        probe!("prfm pldl3strm, [x0]", va),
+        probe!("prfm pstl1keep, [x0]", va),
+    ];
+    assert!(came.iter().all(Option::is_none), "a prefetch of {va:x}");
+}
+
 fn load(va: u64) -> Came {
     Came(probe!("ldr x1, [x0]", va))
 }
@@ -619,9 +629,13 @@ impl Space {
             say!("  el0 ldr {} {}", el0(LOAD, LOW + 8), el0(LOAD, LOW + 9));
             say!("  dc zva {}", Came(probe!("dc zva, x0", LOW + 64)));
             say!("  dc civac {}", Came(probe!("dc civac, x0", LOW + 65)));
+            asks_for(LOW + 64);
             self.low.set(LOW, 3, 0);
             maintain!("tlbi vaae1is", LOW >> 12);
         }
+        // A register of a device, and a page that is missing.
+        asks_for(HIGH + bare::GICD);
+        asks_for(LOW);
         let sctlr = read!("sctlr_el1");
         set!("sctlr_el1", sctlr | 2);
         self.low.map(LOW, 3, page, MEMORY | USER);

@@ -111,6 +111,15 @@ fn moves(l: &mut Listing) {
             a.mov(Width::B64, RAX, m);
         });
         l.add(format!("lea r8d,{text}"), |a| a.lea(Width::B32, R8, m));
+        for (ahead, name) in [
+            (Ahead::First, "prefetcht0"),
+            (Ahead::Second, "prefetcht1"),
+            (Ahead::Third, "prefetcht2"),
+            (Ahead::ToWrite, "prefetchw"),
+        ] {
+            let text = format!("{name} BYTE PTR {text}");
+            l.add(text, |a| a.prefetch(ahead, m));
+        }
     }
     for rm in operands() {
         for to in registers() {

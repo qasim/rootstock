@@ -12,7 +12,7 @@ use unit::Ctx;
 use super::Turns;
 use super::chain::{Chain, is_always, not, with};
 use super::quick::{self, Quick};
-use crate::asm::{Asm, Cc, Width};
+use crate::asm::{Ahead, Asm, Cc, Width};
 use crate::memory::is_stack;
 use crate::vector::Zeros;
 
@@ -1093,6 +1093,7 @@ impl<'a> Trace<'a> {
                 self.select(sf, op, rd, both, cond)?;
             }
             Inst::CondCmpReg { .. } | Inst::CondCmpImm { .. } => return self.compare_if(inst),
+            Inst::Prefetch { op, .. } if Ahead::of(op).is_some() => return self.quick(inst),
             // Signing a pointer gives the pointer, and checking one gives it back.
             Inst::Pac { .. } | Inst::Prefetch { .. } | Inst::PrefetchLit { .. } => {}
             Inst::Xpac { rd, .. } if self.read(rd).of.is_some() => {

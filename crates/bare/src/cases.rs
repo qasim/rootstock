@@ -43,6 +43,7 @@ mod lookup;
 mod own_page;
 mod page;
 mod pairs;
+mod prefetch;
 mod queue;
 mod range;
 mod relay;
@@ -112,6 +113,7 @@ pub(crate) fn run(number: usize, name: &str) {
         "page" => page::run(),
         "pairs" => pairs::run(),
         "tiny" => tiny::run(),
+        "prefetch" => prefetch::run(),
         "queue" => queue::run(14),
         "queue-of-8" => queue::run(8),
         "range" => range::run(),

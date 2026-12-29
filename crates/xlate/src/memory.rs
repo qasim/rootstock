@@ -12,7 +12,7 @@ use core::mem::offset_of;
 use a64::{Addr, Extend, Fill, Inst, Order, Reg, Size, Wb};
 use state::{Private, Vcpu};
 
-use crate::asm::{Alu, Cc, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Width, Xmm};
+use crate::asm::{Ahead, Alu, Cc, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Width, Xmm};
 use crate::emit::{Away, Done, Emitter, Uncovered};
 use crate::maker::base;
 use crate::vop::VXORPS;
@@ -212,8 +212,19 @@ impl Emitter<'_> {
                 }
                 self.write_back(place);
             }
-            // Hints that never fault.
-            Inst::Prefetch { .. } | Inst::PrefetchLit { .. } => {}
+            Inst::Prefetch { op, addr } => {
+                if let Some(ahead) = Ahead::of(op) {
+                    // Without the check of the address, as neither CPU's instruction ever faults.
+                    let place = self.place(addr);
+                    self.asm.prefetch(ahead, place.at);
+                }
+            }
+            Inst::PrefetchLit { op, off } => {
+                if let Some(ahead) = Ahead::of(op) {
+                    self.guest_address(RCX, i64::from(self.word()) * 4 + i64::from(off));
+                    self.asm.prefetch(ahead, Mem::at(RCX, 0));
+                }
+            }
             _ => return Err(Uncovered),
         }
         Ok(())

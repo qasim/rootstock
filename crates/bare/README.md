@@ -123,6 +123,7 @@ for it, and for how long how many were at work at once; and then all that the mo
 | `day` | The same for a long time with thirty apps, in turn and by chance, and what the slowest hundredth of the pages and of the visits took |
 | `full` | Thirty apps on 8 vCPUs, three at a time while five rest, with more code than the cache holds: half of it in long functions, half in short ones, all of which call a library that every app has at the same address. What making room costs those that work. The spread of the pages and visits moves with the host's load, so read all vCPUs' time and the waits, with `--counts` |
 | `far` | Reads from anywhere in 512 MiB, one after the other, by pages of 16 KiB in no order and by blocks of 32 MiB: page walks |
+| `prefetch` | Reads like those of `far`, but asked for by PRFM eight reads ahead, as compressors and collectors of garbage do it, and the same without |
 | `device` | EL1 reads and writes registers of a device that the VMM answers for, by one instruction each |
 | `engine` | Commands for the AES engine of QEMU's `vmapple` board, as macOS gives them. It needs that board: [`aes`](../aes) says how it is started |
 | `disk` | Reads of a virtio disk, one and several at once, from 4 to 256 KiB: `cargo xtask disk` starts it, in QEMU |
