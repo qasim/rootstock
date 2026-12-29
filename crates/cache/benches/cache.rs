@@ -2,7 +2,8 @@
 //! --bench cache`, some ten seconds. `-- full`: only with a store that stays full, `-- kept`: only the units on
 //! their way to the file, `-- ranges`: only a program's end,
 //! `-- libraries`: only a program's start beside others, `-- begins`: only a large program's start on eight vCPUs,
-//! `-- ahead`: only room that is made ahead of need, `-- moves`: only a program that begins again at another address.
+//! `-- ahead`: only room that is made ahead of need, `-- moves`: only a program that begins again at another address,
+//! `-- ages`: only [half an hour with little memory](ages).
 //!
 //! 500,000 units of 40 instructions in 10,000 pages: a third of them the kernel's, a third Apple's
 //! shared region, both global, and a third in 100 programs' spaces, which use the same addresses. Each vCPU has to find
@@ -27,6 +28,9 @@ use unit::{
     Ctx, EntryPoint, Exit, FlagsAt, Home, HostFlags, JMP, MapId, RegisterMap, Reloc, Row, SpaceId,
     Stub, Unit, Words,
 };
+
+#[path = "cache/ages.rs"]
+mod ages;
 
 const PAGES: usize = 10_000;
 const KERNEL_PAGES: usize = 3_500;
@@ -463,6 +467,9 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "turns") {
         return by_turns();
+    }
+    if std::env::args().any(|arg| arg == "ages") {
+        return ages::ages();
     }
     if std::env::args().any(|arg| arg == "ahead") {
         return ahead();
