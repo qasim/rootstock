@@ -144,7 +144,8 @@ pub(crate) fn run(machine: Machine, program: &Path) -> Result<Outcome, Error> {
     if machine.without_sha || machine.without_avx512 || machine.without_pcid {
         return Err(Error::new("QEMU shows all that the host's CPU has"));
     }
-    if machine.without_steal_time || machine.without_hyperv || !machine.waits_inside {
+    let lacks = machine.without_steal_time || machine.without_deadline || machine.without_hyperv;
+    if lacks || !machine.waits_inside {
         return Err(Error::new("QEMU uses all that the host's KVM has"));
     }
     if machine.engine.at != 0 {

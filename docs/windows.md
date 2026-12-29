@@ -12,15 +12,15 @@ it is written, and macOS and Linux ran with it, but it isn't public yet. So noth
 | QEMU's accelerator for Windows | Written and in use here. Not public yet |
 | Translated code kept for the next start | Works here, with the accelerator |
 | Suspending a machine and going on later | Not written. While a machine is paused, its clock goes on |
-| PCs with a CPU of AMD's | Not yet: the monitor ends at its start. [Why](#amds-cpus) |
+| PCs with a CPU of AMD's | The monitor's own tests and the ARM programs pass on one, an EPYC 7763. macOS and Linux were not tried there. [What is different](#amds-cpus) |
 | Other PCs | Not tried: no graphics card of AMD's or NVIDIA's, nothing older than Windows 11 |
 
 The accelerator uses the Windows Hypervisor Platform, in KVM's place. That is a feature of Windows, which a user has to switch on once, as an administrator, and restart. Virtualization has to be on in the PC's firmware.
 
 ## What you can try, and help with
 
-The monitor's own tests and small ARM programs run on Windows without QEMU, from this repository alone: [crates/run-vm](../crates/run-vm/README.md#on-windows) has the commands. They have run on one PC. **What helps most is a run on another one** with a newer CPU of
-Intel's; AMD's don't start yet. Open an issue with the CPU, the build of Windows, and the output, whether it passed or not.
+The monitor's own tests and small ARM programs run on Windows without QEMU, from this repository alone: [crates/run-vm](../crates/run-vm/README.md#on-windows) has the commands. They have run on one PC. **What helps most is a run on another one**, above all with a CPU of AMD's or a newer one of
+Intel's: open an issue with the CPU, the build of Windows, and the output, whether it passed or not.
 
 The rest waits for the accelerator to be public. After that, suspending is a part that somebody can take whole: see [the table at the end](#what-differs-from-linux).
 
@@ -42,14 +42,18 @@ as the driver's call took that long. With all CPUs in use by other programs the 
 
 ## AMD's CPUs
 
-On 29 December 2026 the monitor ended at its start on an EPYC 7763 (Zen 3), in one of GitHub's machines with Windows Server 2025: `the CPU has no the TSC deadline timer`. That is the timer that comes at a value of the time-stamp counter. No CPU of AMD's that we have seen has it. KVM makes one for every
-machine by itself, and Windows gives a machine only what the CPU has. A machine that asks Windows for it all the same is made without an error, and doesn't get it. The monitor learns to go by the older timer of the interrupt controller, which only counts down.
+Until 29 December 2026 the monitor ended there at its start. It had its timer come at a value of the time-stamp counter, and no CPU of AMD's that we have seen has such a timer (TSC deadline). KVM makes one for every machine by itself. Windows gives a machine only what the CPU has: one that asks for it
+all the same is made without an error, and doesn't get it. Now the monitor goes by the older timer of the interrupt controller there, which counts down: [interfaces.md](interfaces.md#timer).
+
+It was tried on an EPYC 7763 (Zen 3), in one of GitHub's machines with 4 threads and Windows Server 2025. All ARM programs of `bare` passed, and 17 of the monitor's own 19 tests. The other two have 16 and 20 vCPUs and ran out of time there; with that timer they pass under KVM.
+
+That timer comes some 28 µs late there, in the middle of 256, whether it is set for 100 µs or for 10 ms. But a count never ends before 100 µs: one that is set for 20 µs came after 128. A guest that sleeps for less than 100 µs sleeps for longer there. A time that is over already needs no timer, and that interrupt comes after 12 µs.
 
 This is all that the monitor asks a CPU for at its start, and what Windows gives a machine of it:
 
 | What the monitor asks for | Our i7-8700B | EPYC 7763 |
 |---|---|---|
-| The TSC deadline timer | Yes | **No.** KVM makes it by itself |
+| The TSC deadline timer, or the rate of the other one | Yes | Only the rate, which the VMM passes on |
 | x2APIC | Yes, if the VMM asks for it, as it does | The same |
 | A time-stamp counter of constant rate | Not said to the machine, on either. The VMM says it from the host's own CPUID | The same |
 | XSAVE, CMPXCHG16B, SSE4.2, POPCNT, PCLMULQDQ, AES, FMA, F16C, MOVBE, LZCNT, AVX2, BMI1, BMI2, FSGSBASE, SMEP, SMAP, NX, SYSCALL | Yes | Yes |
@@ -66,6 +70,7 @@ before it sleeps. The monitor doesn't use INVLPGB, which some of AMD's CPUs have
 | Memory | `KVM_SET_USER_MEMORY_REGION` | `WHvMapGpaRange` |
 | CPUID | The VMM gives the whole list | The platform gives it, and the VMM replaces one leaf: 0x80000007, which doesn't say there that the clock has a constant rate |
 | The clock's rate | `KVM_GET_TSC_KHZ` | `ProcessorClockFrequency` |
+| A timer | At a value of the time-stamp counter, on any CPU | The same where the CPU has it. The other one's rate is `InterruptClockFrequency` |
 | A call, by `out` to a port | An exit behind the instruction | An exit before it, and the VMM moves `rip` on |
 | An access to a device, by a `mov` | An exit with the address, the size and the value. KVM ends the instruction | An exit with the address and the instruction's bytes. The VMM decodes the `mov` and ends it. `abi` promises which forms there are |
 | An interrupt from the VMM | `KVM_SIGNAL_MSI` | `WHvRequestInterrupt` |

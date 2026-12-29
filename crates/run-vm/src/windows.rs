@@ -467,6 +467,7 @@ impl<'a> Machine<'a> {
             arm_entry: self.arm_entry,
             arm_x0: self.arm_x0,
             tsc_hz: whp::tsc_hz()?,
+            apic_hz: whp::apic_hz()?,
             firmware,
             own_cpus,
             // Nothing says whether they do, and a CPU that has them may.

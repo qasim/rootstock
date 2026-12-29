@@ -82,6 +82,7 @@ fn the_header_has_the_same_numbers() {
     assert_eq!(number("MONITOR_ITEMS"), abi::ITEMS);
     assert_eq!(number("MONITOR_FINDS_KVM"), abi::FINDS_KVM.into());
     assert_eq!(number("MONITOR_LOOKS"), abi::LOOKS.into());
+    assert_eq!(number("MONITOR_COUNTS"), abi::COUNTS.into());
     assert_eq!(number("MONITOR_STATE_LEN"), abi::STATE_LEN);
     assert!(C.contains("#define MONITOR_LOG_LEN (16384 - 496)") && abi::LOG_LEN == 16384 - 496);
     for (name, call) in [
@@ -107,6 +108,23 @@ fn the_header_has_the_same_numbers() {
     ] {
         assert_eq!(number(name), what as u64);
     }
+}
+
+#[test]
+fn the_header_has_the_same_needs() {
+    let said: Vec<String> = C
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("NEED("))
+        .map(|line| line.trim_end_matches([' ', '\\', ')']).to_owned())
+        .collect();
+    let own = abi::NEEDS.map(|need| {
+        let register = format!("{:?}", need.register).to_lowercase();
+        format!(
+            "\"{}\", {:#x}, {register}, {}",
+            need.name, need.leaf, need.bit
+        )
+    });
+    assert_eq!(said, own);
 }
 
 #[test]

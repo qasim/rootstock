@@ -332,8 +332,7 @@ impl Rest {
         own().unsaid.store(false, Relaxed);
         let (marks, set) = (me().marks.get(), me().timer.get());
         let woke = |vector: u8| marks >> (vector - 0xe0) & 1 != 0;
-        // SAFETY: the register can always be read.
-        let real = unsafe { x86::rdmsr(x86::MSR_TSC_DEADLINE) };
+        let real = apic::set_to();
         log::log!(
             "monitor: vCPU {} rested for {late} ms past its timer, until {} ms after the start: asleep for {} ms since it found nothing {} ms ago; the host had no CPU for it for {stolen} ms; since then came the timer {}, a call {}, a request {}; the timer is set {}, in the CPU {}; an ARM interrupt waits: {}{end}",
             me().number,

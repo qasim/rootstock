@@ -35,6 +35,8 @@ const IOEVENTFD: c_ulong = 0x4040_ae79;
 pub(crate) const CAP_TSC_DEADLINE_TIMER: c_ulong = 72;
 pub(crate) const CAP_SPLIT_IRQCHIP: u32 = 121;
 pub(crate) const CAP_DISABLE_EXITS: u32 = 143;
+/// The rate at which the timers of its APICs count, if nobody asks for another one.
+pub(crate) const APIC_HZ: u64 = 1_000_000_000;
 /// Of these, `mwait` and `mwaitx`.
 pub(crate) const EXITS_OF_MWAIT: u64 = 1;
 

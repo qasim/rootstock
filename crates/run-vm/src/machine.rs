@@ -165,6 +165,8 @@ pub struct Machine<'a> {
     pub without_pcid: bool,
     /// KVM doesn't tell the monitor which vCPUs are off their CPUs. Whoever waits for one has only what the monitor itself knows of it.
     pub without_steal_time: bool,
+    /// The vCPUs' APICs have no timer that comes at a value of the time-stamp counter, as on Windows with AMD's CPUs.
+    pub without_deadline: bool,
     /// KVM has nothing of Hyper-V's interface, as one that was built without it. Then nobody can have it throw a vCPU out of the guest.
     pub without_hyperv: bool,
     /// The host keeps this vCPU out of the guest for so long, again and again with as much time between, as one does that fetches memory
@@ -813,6 +815,7 @@ impl<'a> Machine<'a> {
             without_avx512: false,
             without_pcid: false,
             without_steal_time: false,
+            without_deadline: false,
             without_hyperv: false,
             keeps_out: None,
             small_pages: false,
@@ -1016,6 +1019,9 @@ impl<'a> Machine<'a> {
                         _ => (),
                     }
                 }
+                if self.without_deadline && entry.function == 1 {
+                    entry.ecx &= !(1 << 24);
+                }
                 if self.without_steal_time && entry.function == 0x4000_0001 {
                     entry.eax &= !(1 << 5);
                 }
@@ -1181,6 +1187,7 @@ impl<'a> Machine<'a> {
             arm_entry: self.arm_entry,
             arm_x0: self.arm_x0,
             tsc_hz,
+            apic_hz: kvm::APIC_HZ,
             store_len: stored.unwrap_or(0),
             firmware: self.firmware(),
             engine: self.engine,

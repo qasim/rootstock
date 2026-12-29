@@ -15,6 +15,8 @@ QEMU, must have the same one.
   file is not in it.
 - Once the room for translated code was full, as it is after some minutes with many programs or an iOS simulator, one virtual processor at a time heard nothing for 5 to
   19 ms while it made room for more. Now it stops for whatever calls it.
+- Under Windows the monitor starts on AMD's CPUs too, where it ended with "the CPU has no the TSC deadline timer". The program that starts it passes on how fast the other timer counts, `apic_hz`, and `MONITOR_COUNTS` in the
+  monitor's header says that it can go by that. What has run there so far is in [windows.md](docs/windows.md#amds-cpus). The accelerator for QEMU isn't public yet.
 
 ### Faster
 
@@ -22,6 +24,10 @@ QEMU, must have the same one.
   one can't use.
 - Loops of a few instructions, such as those that clear or copy memory, went at half speed where their code happened to lie in two of the CPU's cache lines.
   They no longer do.
+
+### Added
+
+- The header `monitor_abi.h` lists what the monitor asks of a CPU, `MONITOR_NEEDS`, for a program that says beforehand whether a PC can run it.
 
 ## 0.1.0-beta.5 - 2026-12-29
 

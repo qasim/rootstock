@@ -51,6 +51,7 @@ unsafe extern "system" {
 /// What the platform can do, asked of the host.
 const PRESENT: u32 = 0;
 const CLOCK: u32 = 0x1004;
+const APIC_CLOCK: u32 = 0x1005;
 /// What a machine is to have, set before it is made.
 const CPUID_RESULTS: u32 = 0x1004;
 const APIC_MODE: u32 = 0x1005;
@@ -146,6 +147,11 @@ fn capability(what: &str, code: u32) -> Result<u64, Error> {
 /// The rate of the time-stamp counter, by the platform.
 pub(crate) fn tsc_hz() -> Result<u64, Error> {
     capability("the rate of the time-stamp counter", CLOCK)
+}
+
+/// The rate at which the timers of the vCPUs' APICs count, by the platform.
+pub(crate) fn apic_hz() -> Result<u64, Error> {
+    capability("the rate of the APICs' timers", APIC_CLOCK)
 }
 
 /// Why a vCPU came out.

@@ -51,6 +51,68 @@ pub const STATE_LEN: u64 = 256 << 10;
 pub const FINDS_KVM: u32 = 1 << 8;
 /// In [`ImageHeader::own_cpus`]: the monitor knows [`Boot::looks_only`]. One without this would start the machine.
 pub const LOOKS: u32 = 1 << 9;
+/// In [`ImageHeader::own_cpus`]: the monitor can do without the CPU's TSC deadline timer, by [`Boot::apic_hz`]. One without this can't.
+pub const COUNTS: u32 = 1 << 13;
+
+/// A register that `cpuid` fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Register {
+    Eax,
+    Ebx,
+    Ecx,
+    Edx,
+}
+
+/// Something that a CPU has if `cpuid` says so, in subleaf 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    /// Behind "the CPU has no".
+    pub name: &'static str,
+    pub leaf: u32,
+    pub register: Register,
+    pub bit: u32,
+}
+
+const fn need(name: &'static str, leaf: u32, register: Register, bit: u32) -> Need {
+    Need {
+        name,
+        leaf,
+        register,
+        bit,
+    }
+}
+
+/// What the monitor asks for of its CPU at the start, and ends without. A VMM that says whether a host can run it goes by the same list. The timer of
+/// [`Boot::apic_hz`] isn't in it: KVM says apart that it makes one for every CPU.
+pub const NEEDS: [Need; 20] = [
+    // The guest's time is made of it, for all vCPUs alike.
+    need(
+        "time-stamp counter of a constant rate",
+        0x8000_0007,
+        Register::Edx,
+        8,
+    ),
+    need("x2APIC", 0x1, Register::Ecx, 21),
+    need("XSAVE", 0x1, Register::Ecx, 26),
+    need("CMPXCHG16B", 0x1, Register::Ecx, 13),
+    // What translated code counts on.
+    need("SSE4.2", 0x1, Register::Ecx, 20),
+    need("POPCNT", 0x1, Register::Ecx, 23),
+    need("PCLMULQDQ", 0x1, Register::Ecx, 1),
+    need("AES", 0x1, Register::Ecx, 25),
+    need("FMA", 0x1, Register::Ecx, 12),
+    need("F16C", 0x1, Register::Ecx, 29),
+    need("MOVBE", 0x1, Register::Ecx, 22),
+    need("LZCNT", 0x8000_0001, Register::Ecx, 5),
+    need("AVX2", 0x7, Register::Ebx, 5),
+    need("BMI1", 0x7, Register::Ebx, 3),
+    need("BMI2", 0x7, Register::Ebx, 8),
+    need("FSGSBASE", 0x7, Register::Ebx, 0),
+    need("SMEP", 0x7, Register::Ebx, 7),
+    need("SMAP", 0x7, Register::Ebx, 20),
+    need("NX", 0x8000_0001, Register::Edx, 20),
+    need("SYSCALL", 0x8000_0001, Register::Edx, 11),
+];
 
 /// The image's first 32 bytes.
 #[repr(C)]
@@ -60,8 +122,8 @@ pub struct ImageHeader {
     pub jump: [u8; 8],
     pub magic: u64,
     pub version: u32,
-    /// How many vCPUs of its own it has work for, 0 or 1. A monitor from before there were any says 0. And [`FINDS_KVM`] and
-    /// [`LOOKS`].
+    /// How many vCPUs of its own it has work for, 0 or 1. A monitor from before there were any says 0. And [`FINDS_KVM`],
+    /// [`LOOKS`] and [`COUNTS`].
     pub own_cpus: u32,
     /// Bytes of memory the image takes, its zeroed data included: a multiple of 4096.
     pub memory: u64,
@@ -168,6 +230,11 @@ pub struct Boot {
     /// Not 0 where the CPU leaves the machine for `mwait` and `mwaitx`, and so doesn't wait in them. The VMM knows it: it asks KVM to have them stay,
     /// and KVM may not offer that. 0 as well from a VMM that says nothing of it.
     pub mwait_leaves: u32,
+    pub free_392: u32,
+    pub free_396: u32,
+    /// The rate at which the timer of the vCPUs' APICs counts, undivided. The monitor goes by it where its CPU has no TSC deadline timer, and
+    /// doesn't read it elsewhere. 0 from a VMM that says nothing of it: then the CPU has to have that timer.
+    pub apic_hz: u64,
 }
 
 impl Boot {
@@ -398,7 +465,7 @@ pub enum Call {
 
 const _: () = {
     assert!(
-        size_of::<Boot>() == 392 && size_of::<Shared>() == 16384 && size_of::<ImageHeader>() == 32
+        size_of::<Boot>() == 408 && size_of::<Shared>() == 16384 && size_of::<ImageHeader>() == 32
     );
     assert!(
         offset_of!(Boot, image) == 16
@@ -425,7 +492,7 @@ const _: () = {
     assert!(offset_of!(Boot, firmware) == 176);
     assert!(offset_of!(Boot, engine) == 192 && offset_of!(Engine, key) == 16);
     assert!(offset_of!(Boot, state) == 368 && offset_of!(Boot, own_cpus) == 384);
-    assert!(offset_of!(Boot, mwait_leaves) == 388);
+    assert!(offset_of!(Boot, mwait_leaves) == 388 && offset_of!(Boot, apic_hz) == 400);
     assert!(size_of::<EngineKey>() == 40 && offset_of!(EngineKey, key) == 8);
     assert!(
         offset_of!(Shared, raised) == 128
