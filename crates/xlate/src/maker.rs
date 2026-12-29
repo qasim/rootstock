@@ -68,9 +68,13 @@ impl Maker {
             map,
             general,
             features,
+            wide,
         } = plan;
         let mut settings = Fnv(0xcbf2_9ce4_8422_2325);
         (id, map, general).hash(&mut settings);
+        if *wide {
+            wide.hash(&mut settings);
+        }
         MadeBy {
             sources: crate::MADE_OF,
             settings: settings.0,

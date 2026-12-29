@@ -591,7 +591,7 @@ impl After {
         After {
             x: cpu.x,
             sp: cpu.sp,
-            monitor: (cpu.exclusive_address(), cpu.excl_val),
+            monitor: (cpu.exclusive_address(false), cpu.excl_val),
             memory: memory.all(),
         }
     }
@@ -627,7 +627,7 @@ fn interrupt_everywhere_in(memory: &Shared, words: &'static [u32]) {
             After::new(&vcpu.cpu, memory)
         })
         .collect();
-    for plan in [Plan::new, Plan::for_macos] {
+    for plan in [Plan::new, Plan::for_macos, Plan::for_wide] {
         for meanwhile in [Meanwhile::Nothing, Meanwhile::Drops] {
             let mut machine = Machine::new(words);
             (machine.plan, machine.meanwhile) = (plan(Features::default()), meanwhile);
@@ -732,7 +732,7 @@ fn a_block_is_taken_and_given_back_once_wherever_it_is_interrupted() {
     };
     let states = Mutex::new(Vec::new());
     let mut last = None;
-    for plan in [Plan::new, Plan::for_macos] {
+    for plan in [Plan::new, Plan::for_macos, Plan::for_wide] {
         for meanwhile in [
             Meanwhile::Nothing,
             Meanwhile::Drops,

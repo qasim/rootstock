@@ -1165,7 +1165,7 @@ impl Monitor {
     fn watch_for_event(&mut self, vcpu: &Vcpu) {
         let first = vcpu.cpu.excl_val[0] as u8;
         let mut watched = None;
-        if let Some(address) = vcpu.cpu.exclusive_address() {
+        if let Some(address) = vcpu.cpu.exclusive_address(plan().wide) {
             // How many bytes it read is not known. A lock's lowest one changes with every owner.
             let _ = self.parts(vcpu, address, 1, Access::Read, |piece, _, _| {
                 if let Piece::Ram(at) = piece {

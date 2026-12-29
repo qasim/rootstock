@@ -14,6 +14,10 @@ pub mod host {
     pub const SCRATCH: [u8; 3] = [0, 1, 2];
     /// Those that hold nothing where units meet: inside a unit, ARM registers of its choice.
     pub const OWN: [u8; 3] = [8, 9, 10];
+    /// In a [wide](super::Plan::wide) machine, one of these: what is added to each address of the ARM system's.
+    pub const ADDED: u8 = 10;
+    /// There, in a unit of EL1 with `LDTR` or `STTR`, a second one: what is added to the addresses of those.
+    pub const ADDED_FOR_USERS: u8 = 9;
 }
 
 /// What the host CPU has beyond the least that is asked: x86-64-v3, AES and PCLMULQDQ.
@@ -87,6 +91,9 @@ pub struct Plan {
     /// The general registers of `map` that are in a host register, and which that is.
     pub general: [(u8, u8); 8],
     pub features: Features,
+    /// Whether the machine is wide: its kernel has 48 bits of address in each half, and [`host::ADDED`] is added to
+    /// each address (docs/interfaces.md, section 8).
+    pub wide: bool,
 }
 
 /// The ARM registers that are in a host register wherever units meet: those that most often pass something
@@ -120,6 +127,15 @@ impl Plan {
         Plan::of(MACOS, 7, features)
     }
 
+    /// The same for a wide machine.
+    #[must_use]
+    pub fn for_wide(features: Features) -> Plan {
+        Plan {
+            wide: true,
+            ..Plan::of(LINUX, 9, features)
+        }
+    }
+
     /// `id` is that of the plan without AVX-512, and the next one is with it.
     fn of(x: [u8; 8], id: u32, features: Features) -> Plan {
         let (id, vectors) = if features.has(Features::AVX512) {
@@ -145,6 +161,7 @@ impl Plan {
             map,
             general,
             features,
+            wide: false,
         }
     }
 
@@ -159,13 +176,15 @@ impl Plan {
 mod tests {
     use super::*;
 
-    fn plans() -> [Plan; 4] {
+    fn plans() -> [Plan; 6] {
         let [few, all] = [Features::default(), Features::AVX512];
         [
             Plan::new(few),
             Plan::new(all),
             Plan::for_macos(few),
             Plan::for_macos(all),
+            Plan::for_wide(few),
+            Plan::for_wide(all),
         ]
     }
 
@@ -202,7 +221,7 @@ mod tests {
 
     #[test]
     fn every_vector_register_has_exactly_one_task() {
-        for (plan, all) in plans().into_iter().zip([0xffff, u32::MAX].repeat(2)) {
+        for (plan, all) in plans().into_iter().zip([0xffff, u32::MAX].repeat(3)) {
             assert_eq!(
                 set(registers(&plan.map.v).chain(plan.vector_scratch())),
                 all
@@ -231,7 +250,7 @@ mod tests {
         let plans = plans();
         for (at, plan) in plans.iter().enumerate() {
             for other in &plans[at + 1..] {
-                assert_ne!(plan.map, other.map);
+                assert_ne!((&plan.map, plan.wide), (&other.map, other.wide));
                 assert_ne!(plan.id, other.id);
             }
         }

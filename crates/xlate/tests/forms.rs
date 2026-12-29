@@ -28,8 +28,13 @@ fn hold(group: Group, by_hand: bool, every: u32) -> Result<(), Box<dyn Error>> {
     let table = Table::new();
     // What every CPU has, and all that this one has: other registers, and other code. Both for either guest. They
     // take turns.
-    let plans = [Features::default(), features()]
-        .map(|features| [Plan::new(features), Plan::for_macos(features)]);
+    let plans = [Features::default(), features()].map(|features| {
+        [
+            Plan::new(features),
+            Plan::for_macos(features),
+            Plan::for_wide(features),
+        ]
+    });
     let plans = plans.as_flattened();
     let turns = plans.len() as u32;
     let mut wrong = 0;
@@ -45,7 +50,9 @@ fn hold(group: Group, by_hand: bool, every: u32) -> Result<(), Box<dyn Error>> {
             Ok(every) => (0, every.parse()?),
             Err(_) => (turn * every, turns * every),
         };
-        let scores = compare(&mut *tester, &table, group, first, step)?;
+        let mut scores = compare(&mut *tester, &table, group, first, step)?;
+        // The chip's kernel had addresses of 47 bits, and this one of 48.
+        scores.retain(|score| !(plan.wide && score.name.starts_with("XPAC")));
         let sum = |of: fn(&a64_tests::forms::Score) -> usize| scores.iter().map(of).sum::<usize>();
         let (forms, unknown) = (sum(|s| s.forms as usize), sum(|s| s.unknown as usize));
         let nearly = sum(|s| s.nearly as usize);

@@ -10,7 +10,7 @@
 use core::mem::offset_of;
 
 use a64::{Addr, Extend, Fill, Inst, Order, Reg, Size, Wb};
-use state::{Private, Vcpu};
+use state::{Private, Vcpu, host, wide};
 
 use crate::asm::{Alu, Cc, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Width, Xmm};
 use crate::emit::{Away, Done, Emitter, Uncovered};
@@ -38,7 +38,13 @@ pub(crate) struct Place {
 /// with EL0's rights, and for all others. Where [`Tested::REACH`] is added to an address of the low half, no
 /// page is there or it is still in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Tested([Option<(Reg, i64)>; 2]);
+pub(crate) struct Tested {
+    bases: [Option<(Reg, i64)>; 2],
+    /// A bit for each register whose address was asked about, or one that is no further from it than `moved`: [`Emitter::ask`].
+    asked: u32,
+    /// All that was added to such registers and taken from them since, together.
+    moved: u32,
+}
 
 impl Tested {
     /// From the address that was tested to the end of an access that needs no test.
@@ -53,7 +59,8 @@ impl Tested {
     }
 
     fn has(self, user: bool, addr: Addr) -> bool {
-        let (Some((base, from)), Some((rn, at))) = (self.0[usize::from(user)], Self::split(addr))
+        let (Some((base, from)), Some((rn, at))) =
+            (self.bases[usize::from(user)], Self::split(addr))
         else {
             return false;
         };
@@ -61,16 +68,47 @@ impl Tested {
         base == rn && (from..=from + i64::from(Self::REACH) - 16).contains(&at)
     }
 
+    /// How far from an address that was asked about another may be that needs no ask, with what an instruction adds to it. The monitor has
+    /// nothing in a GiB at each end of its part.
+    const NEAR: u32 = 1 << 19;
+
+    fn is_asked(self, rn: Reg) -> bool {
+        self.asked >> rn.0 & 1 != 0
+    }
+
+    /// The address in this register was asked about.
+    fn ask(&mut self, rn: Reg) {
+        self.asked |= 1 << rn.0;
+    }
+
+    /// Behind a stretch with the pages of programs open, which may have ended with another address space.
+    pub(crate) fn shut(&mut self) {
+        self.bases = [None; 2];
+    }
+
     fn add(&mut self, user: bool, addr: Addr) {
         if let Some(tested) = Self::split(addr) {
-            self.0[usize::from(user)] = Some(tested);
+            self.bases[usize::from(user)] = Some(tested);
         }
     }
 
     /// Behind this instruction, which writes these integer registers, the base is another one, or holds
     /// something else.
     pub(crate) fn pass(&mut self, inst: &Inst, writes: u32) {
-        for tested in &mut self.0 {
+        let mut others = self.asked & writes;
+        while others != 0 {
+            let register = others.trailing_zeros() as u8;
+            others &= others - 1;
+            if let Some(by) = moves(inst, Reg(register)) {
+                self.moved = self.moved.saturating_add(by.unsigned_abs() as u32);
+            } else {
+                self.asked &= !(1 << register);
+            }
+        }
+        if self.moved >= Self::NEAR {
+            (self.asked, self.moved) = (0, 0);
+        }
+        for tested in &mut self.bases {
             *tested = tested.and_then(|(base, from)| {
                 if writes >> base.0 & 1 == 0 {
                     return Some((base, from));
@@ -107,7 +145,17 @@ fn moves(inst: &Inst, register: Reg) -> Option<i64> {
             addr: Addr::Imm { rn, wb, off },
             ..
         }
-        | Inst::StorePair { rn, wb, off, .. } => written(rn, wb, off, &[]),
+        | Inst::VLoad {
+            addr: Addr::Imm { rn, wb, off },
+            ..
+        }
+        | Inst::VStore {
+            addr: Addr::Imm { rn, wb, off },
+            ..
+        }
+        | Inst::StorePair { rn, wb, off, .. }
+        | Inst::VLoadPair { rn, wb, off, .. }
+        | Inst::VStorePair { rn, wb, off, .. } => written(rn, wb, off, &[]),
         Inst::LoadPair {
             rt,
             rt2,
@@ -134,7 +182,7 @@ impl Emitter<'_> {
             } => {
                 let w = width(size)?;
                 let place = self.allowed(user, addr);
-                self.load(w, fill, rt, place.at);
+                self.with_rights(user, |emitter| emitter.load(w, fill, rt, place.at));
                 self.write_back(place);
                 self.go_where_it_leads(rt);
             }
@@ -152,8 +200,8 @@ impl Emitter<'_> {
                 off,
             } => {
                 let w = width(size)?;
-                self.guest_address(RCX, i64::from(self.word()) * 4 + i64::from(off));
-                self.load(w, fill, rt, Mem::at(RCX, 0));
+                let at = self.literal(off);
+                self.load(w, fill, rt, at);
             }
             Inst::Store {
                 size,
@@ -164,12 +212,14 @@ impl Emitter<'_> {
             } => {
                 let w = width(size)?;
                 let place = self.allowed(user, addr);
-                if order == Order::No {
-                    self.store(w, place.at, rt);
-                } else {
-                    self.copy(Width::B64, RAX, rt);
-                    self.asm.xchg(w, place.at, RAX);
-                }
+                self.with_rights(user, |emitter| {
+                    if order == Order::No {
+                        emitter.store(w, place.at, rt);
+                    } else {
+                        emitter.copy(Width::B64, RAX, rt);
+                        emitter.asm.xchg(w, place.at, RAX);
+                    }
+                });
                 self.write_back(place);
             }
             Inst::LoadPair {
@@ -219,6 +269,16 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// An access that has EL0's rights or not: in EL1's code of a wide machine something else is added to its address then.
+    fn with_rights(&mut self, user: bool, access: impl FnOnce(&mut Self)) {
+        let before = self.asm.added;
+        if user && self.is_open() {
+            self.asm.added = before.map(|_| Gpr(host::ADDED_FOR_USERS));
+        }
+        access(self);
+        self.asm.added = before;
+    }
+
     // ------------------------------------------------------------------ addresses
 
     /// A host register, a home or `scratch`, with the address in `rn` as an access takes it.
@@ -238,6 +298,13 @@ impl Emitter<'_> {
         self.asm.shift(Width::B64, Shift::Shl, to, 8);
         self.asm.shift(Width::B64, Shift::Sar, to, 8);
         self.asm.alu(Width::B64, Alu::And, to, from);
+    }
+
+    /// Where a literal is that lies `off` bytes from its instruction.
+    pub(crate) fn literal(&mut self, off: i32) -> Mem {
+        self.guest_address(RCX, i64::from(self.word()) * 4 + i64::from(off));
+        self.ask(None, RCX);
+        Mem::at(RCX, 0)
     }
 
     /// The base for an address that is `off` bytes from it, and the rest of `off`.
@@ -271,6 +338,7 @@ impl Emitter<'_> {
                     Wb::Post => (0, Some((rn, off))),
                 };
                 let at = self.based(rn, off);
+                self.ask(Some(rn), at.base);
                 Place { at, back }
             }
             Addr::Reg { rn, rm, ext, shift } => {
@@ -299,10 +367,49 @@ impl Emitter<'_> {
                     self.asm.lea(Width::B64, RDX, at);
                     self.without_tag(RCX, RDX.into());
                     at = Mem::at(RCX, 0);
+                } else if self.plan.wide {
+                    // The index's place is for what is added.
+                    self.asm.lea(Width::B64, RCX, at);
+                    at = Mem::at(RCX, 0);
                 }
+                self.ask(None, at.base);
                 Place { at, back: None }
             }
         }
+    }
+
+    /// Has the access done by hand if the address in `at` may be in the monitor's part (docs/interfaces.md, section 8). What is said of a
+    /// base register holds for all accesses near it. Uses `rax`, and overwrites EFLAGS if it does ask.
+    fn ask(&mut self, rn: Option<Reg>, at: Gpr) {
+        // With the pages of programs open the tests of `allowed` say it, or else it is done by hand.
+        if !self.plan.wide || self.is_open() {
+            return;
+        }
+        // The code for the other way of an instruction is reached behind it.
+        let known = self.is_again() || rn.is_some_and(|rn| self.tested.is_asked(rn));
+        if !known {
+            self.have_saved();
+            let number = if self.ctx.has(unit::Ctx::EL1) {
+                wide::KERNELS_NUMBER
+            } else {
+                wide::USERS_NUMBER
+            };
+            self.asm.rorx(Width::B64, RAX, at, wide::NUMBER);
+            self.asm
+                .alu_imm(Width::B8, Alu::Cmp, RAX, (number as i8).into());
+            self.by_hand_if(Cc::E, None);
+            if let Some(rn) = rn {
+                self.tested.ask(rn);
+            }
+        }
+        self.asm.is_asked(at);
+    }
+
+    /// [`Emitter::base`], for an access there or a little on.
+    pub(crate) fn asked_base(&mut self, rn: Reg, scratch: Gpr) -> Gpr {
+        let base = self.base(rn, scratch);
+        self.ask(Some(rn), base);
+        base
     }
 
     /// The new base, once the access is done. `rcx` is still what [`Emitter::place`] left there.
@@ -334,7 +441,11 @@ impl Emitter<'_> {
         let start = self.asm.position();
         let place = self.place(addr);
         // The code for the other way of an instruction is reached behind the test.
-        if !self.is_open() || self.is_again() || self.tested.has(user, addr) {
+        if !self.is_open() {
+            return place;
+        }
+        if self.is_again() || self.tested.has(user, addr) {
+            self.asm.is_asked(place.at.base);
             return place;
         }
         self.have_saved();
@@ -343,13 +454,38 @@ impl Emitter<'_> {
             let end = offset_of!(Vcpu, private) + offset_of!(Private, low_end);
             self.asm.alu(Width::B64, Alu::Cmp, RAX, Mem::state(end));
             self.by_hand_if(Cc::Ae, Some(start));
+            if self.plan.wide {
+                self.asm.shift(Width::B64, Shift::Shr, RAX, wide::PART);
+                self.is_part(0, Private::NOT_USERS);
+            }
+        } else if self.plan.wide {
+            // What isn't in the high half has no part there, and its last ones have no x86 address.
+            self.asm.shift(Width::B64, Shift::Sar, RAX, wide::PART);
+            self.asm.alu_imm(Width::B64, Alu::Cmp, RAX, -512);
+            self.by_hand_if(Cc::B, None);
+            self.is_part(512, Private::NOT_KERNELS);
         } else {
             // As signed numbers the high half is below 0. From its last page on they may go round to 0.
             self.asm.alu_imm(Width::B64, Alu::Cmp, RAX, -Tested::REACH);
             self.by_hand_if(Cc::Ge, None);
         }
         self.tested.add(user, addr);
+        self.asm.is_asked(place.at.base);
+        if !user && let Addr::Imm { rn, .. } = addr {
+            self.tested.ask(rn);
+        }
         place
+    }
+
+    /// Has it done by hand if the part whose number is in `rax`, less `first`, has this bit in [`Private::parts`].
+    fn is_part(&mut self, first: usize, bit: u8) {
+        let parts = Mem::state(offset_of!(Vcpu, private) + offset_of!(Private, parts) + first);
+        let part = Mem {
+            index: Some((RAX, 0)),
+            ..parts
+        };
+        self.asm.test_imm(Width::B8, part, bit.into());
+        self.by_hand_if(Cc::Ne, None);
     }
 
     fn load(&mut self, w: Width, fill: Fill, rt: Reg, at: Mem) {

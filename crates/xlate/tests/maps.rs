@@ -25,9 +25,9 @@ struct Either {
 
 const MARK: u32 = 0xdead;
 
-/// Those of either guest: units keep other registers.
-fn plans() -> [Plan; 2] {
-    [Plan::new, Plan::for_macos].map(|plan| plan(Features::default()))
+/// Those of any guest: units keep other registers.
+fn plans() -> [Plan; 3] {
+    [Plan::new, Plan::for_macos, Plan::for_wide].map(|plan| plan(Features::default()))
 }
 
 /// How many units had maps of their own, and not only one to free registers for an instruction.

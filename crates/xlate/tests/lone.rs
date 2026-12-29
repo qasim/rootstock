@@ -207,8 +207,8 @@ fn case(random: &mut Random, words: Vec<u32>) -> Case {
     }
 }
 
-/// Those of either guest: units keep other registers.
-const PLANS: [fn(Features) -> Plan; 2] = [Plan::new, Plan::for_macos];
+/// Those of any guest: units keep other registers.
+const PLANS: [fn(Features) -> Plan; 3] = [Plan::new, Plan::for_macos, Plan::for_wide];
 
 fn tester(plan: fn(Features) -> Plan) -> Result<Tester<Counting>, Error> {
     let plan = plan(Features::default());

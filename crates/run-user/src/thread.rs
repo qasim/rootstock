@@ -42,6 +42,8 @@ pub struct Thread {
     interrupt_at: Option<u64>,
     /// [`upper_vectors`], if units use them.
     upper: Option<usize>,
+    /// The plan is a wide machine's, whose units add something to each address.
+    is_wide: bool,
     /// The signals' stack, and the thread to interrupt, are the current thread's.
     this_thread_only: PhantomData<*const ()>,
 }
@@ -110,6 +112,7 @@ impl Thread {
             interrupt_after: 0,
             interrupt_at: None,
             upper,
+            is_wide: plan.wide,
             this_thread_only: PhantomData,
         })
     }
@@ -156,6 +159,10 @@ impl Thread {
     pub unsafe fn enter(&mut self, vcpu: &mut Vcpu, frame: &mut Frame) -> Left {
         let state = way::state(vcpu);
         frame.gpr[usize::from(state::host::STATE)] = state as u64;
+        if self.is_wide {
+            // The program's addresses are this process's.
+            frame.gpr[usize::from(state::host::ADDED)] = 0;
+        }
         let until = mem::take(&mut self.interrupt_at);
         let traps = match mem::take(&mut self.interrupt_after) {
             _ if until.is_some() => {

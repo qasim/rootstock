@@ -321,6 +321,12 @@ pub(crate) struct Asm {
     written: u32,
     /// [`Asm::scratch_words`].
     scratch_words: u8,
+    /// What an address of the ARM system's has as its index: [`host::ADDED`], or in most machines nothing.
+    pub(crate) added: Option<Gpr>,
+    /// The general registers with an address that was asked about since [`Asm::begin`], and whether something was added to another
+    /// since [`Asm::has_asked`].
+    asked: u16,
+    unasked: bool,
 }
 
 /// What an [`Asm`] works with, kept from one unit to the next.
@@ -482,6 +488,9 @@ impl Asm {
             started: 0,
             written: 0,
             scratch_words: 0,
+            added: None,
+            asked: 0,
+            unasked: false,
         }
     }
 
@@ -500,6 +509,7 @@ impl Asm {
         (self.scratch, self.vector_free) = (SCRATCH, 0);
         self.started = self.position();
         (self.written, self.scratch_words) = (0, 0);
+        self.asked = 0;
         Mark {
             code: self.code.len(),
             to_constants: self.to_constants.len(),
@@ -512,6 +522,7 @@ impl Asm {
         self.code.truncate(mark.code);
         self.to_constants.truncate(mark.to_constants);
         self.loose.truncate(mark.loose);
+        (self.asked, self.unasked) = (0, false);
         self.flags_lost = None;
         self.changed = None;
         (self.halves, self.unkept) = (0, None);
@@ -612,8 +623,24 @@ impl Asm {
         self.scratch_words
     }
 
+    /// The address in this register is none of the monitor's part, and none that a displacement leads there from.
+    pub(crate) fn is_asked(&mut self, register: Gpr) {
+        self.asked |= 1 << register.0;
+    }
+
+    /// All accesses so far are known not to be to the monitor's part, or are done by hand if they are.
+    pub(crate) fn has_asked(&mut self) {
+        self.unasked = false;
+    }
+
+    /// Whether one of the ARM system's since [`Asm::has_asked`] may be, for all that is known.
+    pub(crate) fn has_unasked(&self) -> bool {
+        self.unasked
+    }
+
     fn wrote(&mut self, register: Gpr) {
         self.written |= 1 << register.0;
+        self.asked &= !(1 << register.0);
         if self.scratch & 1 << register.0 == 0 {
             self.change();
         }
@@ -709,7 +736,39 @@ impl Asm {
         self.legacy_of(form, opcode.into(), reg, rm);
     }
 
+    /// The place as the CPU is to have it: if something is added to the ARM system's addresses, with that. The state, the
+    /// return stack and constants are the monitor's.
+    fn added(&mut self, memory: Mem) -> Mem {
+        let Some(added) = self
+            .added
+            .filter(|_| memory.base != RSP && memory.base != RBP)
+        else {
+            return memory;
+        };
+        assert!(
+            memory.index.is_none(),
+            "no room for what is added: {memory:?}"
+        );
+        self.unasked |= self.asked >> memory.base.0 & 1 == 0;
+        Mem {
+            index: Some((added, 0)),
+            ..memory
+        }
+    }
+
+    /// Code with pointers of the monitor's, in registers.
+    pub(crate) fn with_own_pointers(&mut self, make: impl FnOnce(&mut Asm)) {
+        let added = self.added.take();
+        make(self);
+        self.added = added;
+    }
+
     fn legacy_of(&mut self, form: Form, opcode: Bytes, reg: u8, rm: Rm) {
+        const LEA: (u64, u32) = (0x8d, 1);
+        let rm = match rm {
+            Rm::Mem(memory) if (opcode.bits, opcode.len) != LEA => Rm::Mem(self.added(memory)),
+            _ => rm,
+        };
         let mut bytes = Bytes::default();
         if let Some(prefix) = form.prefix {
             bytes.add(prefix);
@@ -1172,6 +1231,7 @@ impl Asm {
     /// If memory equals `rax`, it becomes `new` and ZF is set; else `rax` becomes memory.
     pub(crate) fn lock_cmpxchg(&mut self, width: Width, memory: Mem, new: Gpr) {
         self.sized(width, &[ESCAPE, 0xb1], Ok(new), memory.into(), true);
+        self.asked &= !(1 << RAX.0);
         self.lose_flags();
         self.wrote_memory(memory);
     }
@@ -1645,6 +1705,7 @@ impl Asm {
         if (reg | v | high) >= 16 || !op.vex || op.masked.is_some() {
             return self.evex(op, reg, v, rm, immediate);
         }
+        let rm = self.vector_added(rm);
         let (x, b) = extension(rm);
         let prefix = u8::from(op.wide) << 2 | op.prefix;
         self.vex_prefix(prefix, op.map, op.w, reg, v, x, b);
@@ -1669,7 +1730,7 @@ impl Asm {
     ) {
         let rm = match rm {
             Rm::Reg(register) => Vm::Reg(Xmm(register.0)),
-            Rm::Mem(memory) => Vm::Mem(memory),
+            Rm::Mem(memory) => Vm::Mem(self.added(memory)),
         };
         let (x, b) = extension(rm);
         self.vex_prefix(prefix, map, width == Width::B64, reg, v, x, b);
@@ -1696,9 +1757,18 @@ impl Asm {
         }
     }
 
+    /// [`Asm::added`] for vector instructions.
+    fn vector_added(&mut self, rm: Vm) -> Vm {
+        match rm {
+            Vm::Mem(memory) => Vm::Mem(self.added(memory)),
+            Vm::Reg(_) | Vm::Constant(_) => rm,
+        }
+    }
+
     /// The form that reaches registers 16 to 31.
     fn evex(&mut self, op: Vop, reg: u8, v: u8, rm: Vm, immediate: u8) {
         assert!(op.evex.is_some(), "no form for 32 registers: {op:?}");
+        let rm = self.vector_added(rm);
         let (x, b) = match rm {
             Vm::Reg(register) => (register.0 >> 4 & 1, register.0 >> 3 & 1),
             Vm::Mem(_) | Vm::Constant(_) => extension(rm),
