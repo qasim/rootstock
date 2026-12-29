@@ -207,7 +207,7 @@ fn the_digest_that_a_page_had_or_left_behind_goes_with_any_of_its_lines() {
     );
     b.cache.drop_lines(&line_of(0), but_for(&[0]));
     place();
-    b.cache.make_room(&key(0, A), 0, 0);
+    b.cache.make_room(&key(0, A), 0, 0, &mut || false);
     assert_eq!(
         (b.cache.tally().pages, b.cache.digest(&page)),
         (0, Some(PageDigest(1)))

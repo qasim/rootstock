@@ -83,7 +83,12 @@ pub struct Runtime<'a> {
     /// Since when it has been getting code that nobody had at hand, if it did so when it last looked for some.
     gets_code: Option<u64>,
     /// The same for room.
-    makes_room: Option<u64>,
+    room_since: Option<u64>,
+    /// The address for which it was making room as it was called, how often it had, and how often it had given some of the notes back. So
+    /// it goes on there when it asks again behind that.
+    tried: Option<(u64, u32, u32)>,
+    /// What it waited for last, for which it has asked all others to let go.
+    asked: Option<Moment>,
     float_traps: u64,
     traps: Traps,
     exits: Exits<'a>,
@@ -135,6 +140,8 @@ impl Known {
 /// everything has gone several times.
 /// Fewer would do for a single vCPU; others may fill the room first.
 const TRIES: u32 = 32;
+/// So many of these stop as soon as the vCPU is called.
+const STOPS: u32 = 8;
 /// So many jumps go by the second lookup table until one comes here, for the first one to get its address: a hundredth of the
 /// time that this takes is not much, and what is jumped to again and again is there soon.
 pub const SECONDS: u32 = 128;
@@ -240,7 +247,9 @@ impl<'a> Runtime<'a> {
             asks: Asks::Host,
             interrupted: false,
             gets_code: None,
-            makes_room: None,
+            room_since: None,
+            tried: None,
+            asked: None,
             float_traps: 0,
             traps: Traps::default(),
             exits: Exits::new(plan),
@@ -489,8 +498,10 @@ impl<'a> Runtime<'a> {
     ) -> Result<Result<Start, Fault>, Stopped> {
         /// So often it finds its page changed again. Then the vCPU takes the interrupts that came, and asks anew.
         const LATE: u32 = 8;
-        let (mut tries, mut gave, mut late) = (0, 0, 0);
-        (self.gets_code, self.makes_room) = (None, None);
+        let again = self.tried.take_if(|(pc, ..)| *pc == vcpu.cpu.pc);
+        let (mut tries, mut gave) = again.map_or((0, 0), |(_, tries, gave)| (tries, gave));
+        let mut late = 0;
+        (self.gets_code, self.room_since) = (None, None);
         // What came too late, as somebody wrote to its page meanwhile, which a program does for as long as it likes if it makes code beside
         // code that others run. Mostly the unit's own words are the same, and then it fits: to look takes far less time than to translate,
         // so there are fewer writes meanwhile.
@@ -588,8 +599,12 @@ impl<'a> Runtime<'a> {
             if gave < 8 && self.kept.is_some_and(|kept| !kept.has_room()) {
                 gave += 1;
                 *exit = None;
-                let moment = self.cache.give_back();
-                self.wait_for(moment, vcpu, host);
+                let moment = self.cache.give_back(&mut || host.is_called());
+                if !self.waits_for(moment, vcpu, host) {
+                    self.tried = Some((vcpu.cpu.pc, tries, gave));
+                    self.has_code();
+                    return Ok(Ok(Start::Later));
+                }
                 self.cache.free();
                 continue;
             }
@@ -729,7 +744,11 @@ impl<'a> Runtime<'a> {
                 Err(PlaceError::Full(len)) if tries < 2 * TRIES => {
                     tries += 1;
                     *exit = None;
-                    self.make_room(&key, (len, tries - 1), vcpu, host);
+                    if !self.makes_room(&key, (len, tries - 1), vcpu, host) {
+                        self.tried = Some((vcpu.cpu.pc, tries, gave));
+                        self.has_code();
+                        return Ok(Ok(Start::Later));
+                    }
                 }
                 Err(PlaceError::Full(_)) => return Err(Stopped::NoRoom),
                 Err(error) => return Err(Stopped::Unit(Some(error))),
@@ -863,30 +882,63 @@ impl<'a> Runtime<'a> {
         }
     }
 
-    /// See [`Cache::make_room`]. By itself, as the frame of who calls this is the largest of all.
+    /// See [`Cache::make_room`]. False: the vCPU was called meanwhile, and what is missing goes when it asks again. After some times it does it
+    /// all, or one that is called each time might never have enough in one piece. By itself, as the frame of who calls this is the largest
+    /// of all.
     #[cold]
     #[inline(never)]
-    fn make_room(
+    fn makes_room(
         &mut self,
         key: &Key,
         (len, tries): (u32, u32),
         vcpu: &Vcpu,
         host: &mut impl Host,
-    ) {
-        let since = *self.makes_room.get_or_insert_with(locks::clock);
-        let moment = self.cache.make_room(key, len, tries);
-        self.wait_for(moment, vcpu, host);
+    ) -> bool {
+        let since = *self.room_since.get_or_insert_with(locks::clock);
+        let may_stop = tries < STOPS;
+        let is_called = &mut || may_stop && host.is_called();
+        let moment = self.cache.make_room(key, len, tries, is_called);
+        let is_done = if may_stop {
+            self.waits_for(moment, vcpu, host)
+        } else {
+            self.wait_for(moment, vcpu, host);
+            true
+        };
         self.cache.took(Took::Room, since);
+        is_done
     }
 
     /// Waits until the memory of what was dropped at `moment` can be used again.
     fn wait_for(&mut self, moment: Moment, vcpu: &Vcpu, host: &mut impl Host) {
+        self.wait_unless(moment, vcpu, host, |_| false);
+    }
+
+    /// The same, but no longer than until the vCPU is called. False: it is, however far the wait came. All others were asked to let go, so it
+    /// passes meanwhile.
+    fn waits_for(&mut self, moment: Moment, vcpu: &Vcpu, host: &mut impl Host) -> bool {
+        self.wait_unless(moment, vcpu, host, Host::is_called);
+        !host.is_called()
+    }
+
+    fn wait_unless<H: Host>(
+        &mut self,
+        moment: Moment,
+        vcpu: &Vcpu,
+        host: &mut H,
+        mut stops: impl FnMut(&mut H) -> bool,
+    ) {
         self.settle(host.space(vcpu));
-        host.call_others();
+        // Once is enough, if this one comes back to its wait.
+        if self.asked.replace(moment) != Some(moment) {
+            host.call_others();
+        }
         while !self.cache.passed(moment) {
             // Another vCPU may be waiting for this one, for what it dropped a little later. It need not
             // wait until this one is done waiting.
             self.cache.quiet(self.number);
+            if stops(host) {
+                break;
+            }
             self.cache.pause();
         }
         // More may have gone since `settle`: from the return stacks, and the tables.

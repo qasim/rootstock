@@ -13,6 +13,8 @@ QEMU, must have the same one.
 - In all betas before this one, up to 900 KB of what was translated last before a machine shut down could be missing from the translation file, once the
   monitor's memory was in small pieces. The next start translated it again. Now it is written, and the monitor's log says so if anything on its way to the
   file is not in it.
+- Once the room for translated code was full, as it is after some minutes with many programs or an iOS simulator, one virtual processor at a time heard nothing for 5 to
+  19 ms while it made room for more. Now it stops for whatever calls it.
 
 ## 0.1.0-beta.5 - 2026-12-29
 

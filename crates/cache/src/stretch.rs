@@ -28,12 +28,14 @@ const FURTHER: u32 = 4096;
 
 impl Cache {
     /// Has the units go that are in the way of `len` bytes in one piece, and if little is free in all, the oldest pages too, so that not
-    /// each unit needs this. Returns when that is free, or the lock if there is no such stretch.
+    /// each unit needs this. Returns when that is free, or the lock if there is no such stretch. If the vCPU is called before the oldest
+    /// have gone, there is none yet.
     pub(crate) fn make_stretch<'a>(
         &'a self,
         mut inner: Guard<'a, Inner>,
         key: &Key,
         len: u32,
+        is_called: &mut dyn FnMut() -> bool,
     ) -> Result<Moment, Guard<'a, Inner>> {
         let level = crate::level(key.ctx);
         let space = &self.spaces[level];
@@ -46,7 +48,11 @@ impl Cache {
         }
         let enough = u64::from(self.codes[level].len() >> BITE);
         let lacks = |inner: &Inner, _| space.free() + u64::from(inner.unfreed[level]) < enough;
-        inner = self.cut_oldest(inner, level..level + 1, Why::Code, lacks);
+        let stops;
+        (inner, stops) = self.cut_oldest(inner, level..level + 1, Why::Code, lacks, is_called);
+        if stops {
+            return Ok(self.all_free(&inner));
+        }
         let is_alone = self.passed(inner.last_stretch);
         let wide = if is_alone { 0 } else { WIDE.min(enough as u32) };
         let Some(Range { start, end }) = self.hold_stretch(&mut inner, level, key, (len, wide))

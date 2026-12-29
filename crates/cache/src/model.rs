@@ -613,7 +613,7 @@ impl Vcpu<'_> {
                 Ok(_) => self.did.large += u64::from(more >= Some(LARGE)),
                 Err(PlaceError::Overtaken | PlaceError::Later) => {}
                 Err(PlaceError::Full(len)) => {
-                    let moment = self.cache.make_room(&key, len, tries);
+                    let moment = self.cache.make_room(&key, len, tries, &mut || false);
                     tries += 1;
                     self.did.full += 1;
                     self.did.again = self.did.again.max(tries);
@@ -679,7 +679,7 @@ impl Vcpu<'_> {
                 Err(PlaceError::Alone) => 1,
                 Err(PlaceError::Overtaken) => 2,
                 Err(PlaceError::Full(len)) => {
-                    self.cache.make_room(&keys[0], len, tries);
+                    self.cache.make_room(&keys[0], len, tries, &mut || false);
                     self.quiet();
                     tries += 1;
                     continue;
@@ -1277,7 +1277,7 @@ fn assert_all_can_be_had(cache: &Cache, world: &World, addresses: &At) {
             // What waits goes a little at a time, and there is only so much of it.
             Err(PlaceError::Later) => {}
             Err(PlaceError::Full(len)) => {
-                cache.make_room(&key, len, tries);
+                cache.make_room(&key, len, tries, &mut || false);
                 tries += 1;
             }
             Err(error) => panic!("{error:?}"),
@@ -1414,7 +1414,7 @@ fn round(world: &World, number: u64) -> (Did, [u64; 4]) {
                                 va_page: va(page),
                                 ctx: Ctx(0),
                             };
-                            cache.make_room(&key, len, random.below(4) as u32);
+                            cache.make_room(&key, len, random.below(4) as u32, &mut || false);
                             cache.assert_books(&At(link));
                         }
                         cache.free();
