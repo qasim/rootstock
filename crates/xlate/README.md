@@ -48,6 +48,8 @@ Three rules shape everything here; section 9 of [docs/interfaces.md](../../docs/
 - `src/fp/tests.rs` runs short random programs of floating point, scalar and on vectors, in every mode of FPCR, and
   compares them with `soft` of [`by-hand`](../by-hand).
 - `tests/atomics.rs` runs several vCPUs on the same memory, and interrupts one at every host instruction.
+- `tests/depends.rs` runs random programs with a load-exclusive, other accesses and its store-exclusive, and says where the value alone may not decide.
+  Its head has what isn't in them. `DEPENDS=N` runs N pages of them, `DEPENDS_FIRST=M` begins with the page of number M.
 - `tests/tags.rs` runs the recorded accesses with a tag in their base register, against the same without, and programs
   that meet tags as they go.
 - `tests/better.rs` runs random loops, some with calls, in their second version against the same ones one instruction at a time, interrupts them
