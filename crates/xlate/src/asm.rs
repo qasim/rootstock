@@ -17,7 +17,10 @@ use crate::emptied;
 mod shorten;
 
 pub(crate) use shorten::Moves;
-use shorten::{Kind, Loose, MOST, MOST_BEFORE_A_QUARTER, before_quarter, nops, prefixes};
+use shorten::{
+    Kind, Loose, MOST, MOST_BEFORE_A_LOOP, MOST_BEFORE_A_QUARTER, before_loop, before_quarter,
+    nops, prefixes,
+};
 
 /// A general register, by its number in the encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1314,6 +1317,17 @@ impl Asm {
         self.pad(count.into());
         self.loosen(Kind::Quarter { count, quarter });
         self.jump()
+    }
+
+    /// A loop of some `about` bytes begins next, which has a few instructions: NOPs, so that it lies in one cache line.
+    pub(crate) fn head(&mut self, about: u32) {
+        let count = if self.shortens && self.loose.len() < MOST {
+            MOST_BEFORE_A_LOOP
+        } else {
+            before_loop(self.position(), about)
+        };
+        self.pad(count.into());
+        self.loosen(Kind::Head { count });
     }
 
     pub(crate) fn call(&mut self) -> Near {

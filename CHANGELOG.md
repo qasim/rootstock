@@ -14,6 +14,11 @@ QEMU, must have the same one.
   monitor's memory was in small pieces. The next start translated it again. Now it is written, and the monitor's log says so if anything on its way to the
   file is not in it.
 
+### Faster
+
+- Loops of a few instructions, such as those that clear or copy memory, went at half speed where their code happened to lie in two of the CPU's cache lines.
+  They no longer do.
+
 ## 0.1.0-beta.5 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.4. The state of a suspended machine has the same form as in beta.4, so one that was suspended under

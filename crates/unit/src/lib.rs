@@ -260,6 +260,9 @@ pub struct EntryPoint {
     pub host: u32,
 }
 
+/// How far into a cache line of 64 bytes a unit's code begins, where units have gates. A translator may count on it for speed alone.
+pub const BEGINS_AT: u32 = 16;
+
 /// A direct branch that leaves the unit: a `jmp`, a `call` or a conditional jump with a displacement of 4 bytes,
 /// which the cache writes while other CPUs may be running it. So the displacement, at `host + 1`, is 4-aligned.
 ///

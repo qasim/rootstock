@@ -37,6 +37,9 @@ use crate::vector::rounds::Rounds;
 #[cfg(feature = "better")]
 pub(crate) use alone::{Alone, Made};
 
+/// A loop of so many ARM instructions may be one whose code is to lie in one cache line.
+const FEW: usize = 6;
+
 /// [`Row::commit`] of an instruction that may always be started again.
 pub(crate) const NEVER: u16 = u16::MAX;
 
@@ -310,6 +313,8 @@ pub(crate) struct Emitter<'a> {
     /// The first of the rows since the last place that whoever comes from elsewhere may be at, if something is known by now
     /// that they don't bring: of the vector registers, or that EFLAGS has the flags as well as memory.
     known_since: Option<usize>,
+    /// Where the NOPs in front of a loop begin and end, while its first instruction has no row yet.
+    headed: Option<(Mark, u32)>,
     /// The code of the row that is being written counts on that.
     counted_on: Cell<bool>,
     /// What [`Emitter::put_back`] goes back to.
@@ -421,6 +426,7 @@ impl<'a> Emitter<'a> {
             row_named: None,
             row_enters: false,
             known_since: None,
+            headed: None,
             counted_on: Cell::new(false),
             displaced: None,
             places,
@@ -671,7 +677,15 @@ impl<'a> Emitter<'a> {
         if step.kind == Kind::Cond {
             self.lean(step);
         }
+        let few = self.loop_here();
         let before = self.start();
+        if let Some(few) = few {
+            // The jump back has two bytes more than the others.
+            self.asm.head(few * 6 + 2);
+            // Whoever goes round comes in behind that.
+            self.places[self.at] = Some(self.asm.position());
+            self.headed = Some((before.asm, self.asm.position()));
+        }
         let mut result = emit(self, &step.inst);
         let lost = self.lost.or(self.asm.flags_lost()).is_some();
         let spoiled = kept != 0 && lost && self.row_flags != FlagsAt::Saved;
@@ -689,6 +703,16 @@ impl<'a> Emitter<'a> {
             self.stub(Stub::Undefined);
         }
         self.end(step.word);
+    }
+
+    /// How many instructions the loop has that begins here, if they are few and nothing stands in front of them that each turn does.
+    fn loop_here(&self) -> Option<u32> {
+        if !self.steps[self.at].leader || self.places[self.at] != Some(self.asm.position()) {
+            return None;
+        }
+        let mut few = self.steps[self.at..].iter().take(FEW);
+        let back = |step: &Step| step.to() == Some(self.at);
+        few.rposition(back).map(|last| last as u32 + 1)
     }
 
     /// Notes that the store of the last load-exclusive is not to go by what is in memory alone. It leaves EFLAGS alone, and once more
@@ -940,6 +964,7 @@ impl<'a> Emitter<'a> {
     /// Takes back all since `before`. [`Emitter::begin`] comes next, or a row of another kind.
     fn rewind(&mut self, before: Before) {
         self.asm.rewind(before.asm);
+        self.headed = None;
         self.flags = before.flags;
         self.zeros = before.zeros;
         self.tested = before.tested;
@@ -951,6 +976,9 @@ impl<'a> Emitter<'a> {
         self.out.side.truncate(before.rows);
         self.known_since = self.known_since.map(|since| since.min(before.rows));
         let end = self.asm.position();
+        // What stood in front of a loop is gone too.
+        let place = &mut self.places[self.at];
+        *place = place.map(|place| place.min(end));
         self.jumps.retain(|(jump, _)| jump.end() <= end);
         while let Some((register, before, _)) = self.written.pop_if(|(.., row)| *row >= end) {
             self.cleared[usize::from(register.0)].at = before;
@@ -967,6 +995,13 @@ impl<'a> Emitter<'a> {
     /// The same where only the first `done` of the instructions done together have their code by now. The code
     /// of the others gets a row of its own, for ways that come in there with the state before them.
     fn end_row(&mut self, word: u32, done: u8) {
+        if let Some((front, behind)) = self.headed.take()
+            && self.asm.position() == behind
+        {
+            // Nothing is there but the NOPs in front of a loop. They may go later, and no row may be empty then.
+            self.asm.rewind(front);
+            self.places[self.at] = Some(self.asm.position());
+        }
         let start = self.asm.started();
         let lost = self.lost.or(self.asm.flags_lost());
         // With the flags in EFLAGS alone, overwriting them is a change like any other.

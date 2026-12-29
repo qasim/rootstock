@@ -3,7 +3,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use a64_tests::random::Random;
+use unit::BEGINS_AT;
 
+use super::shorten::SHORT_LOOP;
 use super::*;
 use crate::vop::*;
 
@@ -824,6 +826,38 @@ fn a_jump_ends_in_the_quarter_of_16_bytes_that_it_is_to_end_in() {
 }
 
 #[test]
+fn a_short_loop_lies_in_one_cache_line_wherever_it_begins() {
+    const LINE: u32 = 64;
+    for (before, bytes) in (0..64).flat_map(|before| (0..=60).map(move |bytes| (before, bytes))) {
+        for shortens in [false, true] {
+            let mut buffers = Buffers::default();
+            let mut asm = Asm::new(SCRATCH, Vec::new(), &mut buffers);
+            if shortens {
+                asm.shorten_jumps();
+            }
+            asm.pad(before);
+            let jump = if shortens { 2 } else { 6 };
+            let loop_bytes = bytes as u32 + jump;
+            asm.head(loop_bytes);
+            let mut head = asm.position();
+            asm.pad(bytes);
+            let back = asm.jump_if(Cc::Ne);
+            asm.aim(back, head);
+            let _: Vec<u8> = asm.finish(&mut buffers);
+            head = buffers.moves.to(head);
+            let moved = head - before as u32;
+            let place = |at: u32| (at + BEGINS_AT) % LINE;
+            let fits = |start: u32| place(start) + loop_bytes <= LINE;
+            let is_short = loop_bytes <= SHORT_LOOP;
+            assert!(!is_short || fits(head), "{bytes} bytes behind {before}");
+            // None that is long or fits is moved.
+            assert_eq!(moved != 0, is_short && !fits(before as u32));
+            assert!(moved == 0 || place(head) == 0);
+        }
+    }
+}
+
+#[test]
 fn a_rewind_forgets_all_since_the_mark() {
     let mut asm = Asm::new(SCRATCH, Vec::new(), &mut Buffers::default());
     asm.mov_imm(RSI, 1);
@@ -941,6 +975,8 @@ enum Placed {
     To { at: u32, label: usize },
     /// The displacement of an exit.
     Exit { at: u32 },
+    /// The start of a jump back to the head of a loop.
+    Back { at: u32, head: u32 },
     /// The start of a jump that is to end in this quarter of 16 bytes.
     In { at: u32, quarter: u8 },
 }
@@ -963,7 +999,19 @@ fn what_moves_together_still_leads_to_the_same_places() {
             for _ in 0..random.below(12) {
                 let at = asm.position();
                 let label = random.below(labels as u64) as usize;
-                match random.below(10) {
+                match random.below(11) {
+                    8 => {
+                        asm.head(20);
+                        // Some have a loop behind them.
+                        if random.below(2) == 0 {
+                            let head = asm.position();
+                            asm.pad(random.below(30) as usize);
+                            let at = asm.position();
+                            let back = asm.jump_if(Cc::Ne);
+                            asm.aim(back, head);
+                            placed.push(Placed::Back { at, head });
+                        }
+                    }
                     0 | 1 => aims.push((asm.jump_if(Cc::L), label, at)),
                     2 => aims.push((asm.jump(), label, at)),
                     3 => aims.push((asm.call(), label, at)),
@@ -1036,6 +1084,15 @@ fn what_moves_together_still_leads_to_the_same_places() {
                         other => panic!("{other:#x} is no jump"),
                     };
                     assert_eq!(target, i64::from(moves.to(places[label])));
+                }
+                Placed::Back { at, head } => {
+                    let [at, head] = [at, head].map(|place| moves.to(place));
+                    let end = at + 2;
+                    assert_eq!(code[at as usize], 0x75);
+                    let target = end.wrapping_add_signed((code[at as usize + 1] as i8).into());
+                    assert_eq!(target, head);
+                    let [first, last] = [head, end - 1].map(|at| (at + BEGINS_AT) / 64);
+                    assert!(end - head > SHORT_LOOP || first == last, "{head} to {end}");
                 }
                 Placed::Exit { at } => {
                     let at = moves.to(at);

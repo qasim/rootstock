@@ -44,7 +44,7 @@ const GATE_PC: u32 = 15;
 
 /// How far into its first [`GRAIN`] a unit begins that may have a gate in front of it. A multiple of 4, as its displacements are to
 /// be aligned.
-pub(crate) const FRONT: u32 = 16;
+pub(crate) const FRONT: u32 = unit::BEGINS_AT;
 /// The two parts that [`front_gate`] makes.
 pub(crate) const FRONT_GATE_LEN: u32 = 13;
 pub(crate) const SHUT_LEN: u32 = 15;
