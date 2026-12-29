@@ -9,6 +9,8 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use unit::BEGINS_AT;
+
 use super::{Asm, CS};
 
 /// A unit with so many pieces stays as it is, and later ones are not noted. A few hundred are usual; a page full of
@@ -36,6 +38,8 @@ pub(super) enum Kind {
     Prefixes { count: u8, behind: u8 },
     /// So many bytes of NOPs in front of a jump, whose last byte is to lie in this quarter of 16 bytes: [`Asm::jump_in`].
     Quarter { count: u8, quarter: u8 },
+    /// So many bytes of NOPs in front of a loop of a few instructions, which is to lie in one line: [`Asm::head`].
+    Head { count: u8 },
 }
 
 /// Places from `from` on are now `by` bytes nearer to the start.
@@ -145,11 +149,48 @@ impl Asm {
                         });
                     }
                 }
+                Kind::Head { count } => {
+                    let start = piece.end - u32::from(count) - by;
+                    let wanted = before_loop(start, self.loop_bytes(at));
+                    if let Some(fewer @ 1..) = count.checked_sub(wanted) {
+                        by += u32::from(fewer);
+                        cuts.push(Cut {
+                            from: piece.end,
+                            by,
+                        });
+                    }
+                }
                 // More prefixes could take a jump further than its byte reaches. None is that long that the emitter makes.
                 Kind::Skip if !self.is_short(at) => return cuts.clear(),
                 Kind::Jump | Kind::Long | Kind::Skip => {}
             }
         }
+    }
+
+    /// How many bytes the loop will have at most that begins behind this piece, up to its last jump back. More than [`SHORT_LOOP`] says
+    /// that it has more, or that there is none.
+    fn loop_bytes(&self, at: usize) -> u32 {
+        let head = self.loose[at].end;
+        let (mut less, mut bytes) = (0, u32::MAX);
+        for (at, piece) in self.loose.iter().enumerate().skip(at + 1) {
+            let so_far = piece.end - head - less;
+            if so_far > SHORT_LOOP + 4 {
+                break;
+            }
+            if let Kind::Jump = piece.kind {
+                let spare = if self.is_short(at) {
+                    spare(&self.code, piece.end as usize)
+                } else {
+                    0
+                };
+                less += spare;
+                let target = distance(&self.code, piece.end as usize);
+                if piece.end.wrapping_add_signed(target) == head {
+                    bytes = so_far - spare;
+                }
+            }
+        }
+        bytes
     }
 
     /// Whether this jump's distance will fit into one byte. What lies in between only gets shorter, but for the prefixes.
@@ -206,7 +247,7 @@ impl Asm {
                     let wanted = (u32::from(count) + old - up.by) as usize;
                     up.replace(&mut self.code, start..end, &[CS; 3][..wanted]);
                 }
-                Kind::Quarter { count, .. } if is_cut => {
+                Kind::Quarter { count, .. } | Kind::Head { count } if is_cut => {
                     let mut start = end - usize::from(count);
                     let wanted = (u32::from(count) + old - up.by) as usize;
                     for nop in nops(wanted) {
@@ -215,7 +256,7 @@ impl Asm {
                     }
                     up.replace(&mut self.code, start..end, &[]);
                 }
-                Kind::Prefixes { .. } | Kind::Quarter { .. } => {}
+                Kind::Prefixes { .. } | Kind::Quarter { .. } | Kind::Head { .. } => {}
                 Kind::Jump | Kind::Long => {
                     let target = piece.end.wrapping_add_signed(distance(&self.code, end));
                     let distance = moves.to(target).wrapping_sub(piece.end - up.by) as i32;
@@ -279,6 +320,25 @@ pub(super) fn before_quarter(last: u32, quarter: u8) -> u8 {
         0
     } else {
         first.wrapping_sub(last) % 16
+    }
+}
+
+/// A CPU takes no instructions from two cache lines in one cycle. So a loop that it goes round in one or two cycles takes one more if it
+/// lies in two: on a Zen 4, 1.56 for 0.80 with the one that clears memory. From some 12 instructions on it makes no difference. 48 here
+/// has units grow by 0.6 % and not by 0.2, for loops that gain less.
+pub(super) const SHORT_LOOP: u32 = 32;
+const LINE: u32 = 64;
+
+/// The most of [`before_loop`].
+pub(super) const MOST_BEFORE_A_LOOP: u8 = (SHORT_LOOP - 1) as u8;
+
+/// How many bytes a loop of so many moves that would begin at `start` of a unit, so that it lies in one line. 0 for a longer one.
+pub(super) fn before_loop(start: u32, bytes: u32) -> u8 {
+    let place = (start + BEGINS_AT) % LINE;
+    if bytes <= SHORT_LOOP && place + bytes > LINE {
+        (LINE - place) as u8
+    } else {
+        0
     }
 }
 
