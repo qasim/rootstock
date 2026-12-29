@@ -207,19 +207,27 @@ impl Emitter<'_> {
         self.asm.vector(VPADDD, t, t, n);
         self.asm.vector(VPADDD, t, t, half);
         self.vector_shift(SRLD, t, t, 16);
-        let lost = self.asm.constant(of(!UPPER));
-        self.asm.vector(VPAND, u, n, lost);
+        let fpsr = Mem::state(offset_of!(Cpu, fpsr));
+        if self.is_again() {
+            let lost = self.asm.constant(of(!UPPER));
+            self.asm.vector(VPAND, u, n, lost);
+        } else {
+            // Nearly all numbers lose bits, and once that is told there is nothing to tell any more. Whoever only looks waits for nobody.
+            self.asm.test_imm(Width::B32, fpsr, 1 << INEXACT);
+            self.again_if(Cc::E);
+        }
         self.asm.vector(VPACKUSDW, t, t, zero);
         if lanes == Lanes::Full {
             let low = self.vector_read(vd, w);
             self.asm.vector(VPUNPCKLQDQ, t, low, t);
         }
-        // All of `eax` is zero. Nothing traps any more.
-        self.vector1(VPTEST, u, u);
-        self.asm.set(Cc::Ne, RAX);
-        self.asm.shift(Width::B32, Shift::Shl, RAX, INEXACT);
-        let fpsr = Mem::state(offset_of!(Cpu, fpsr));
-        self.asm.alu_to(Width::B32, Alu::Or, fpsr, RAX);
+        if self.is_again() {
+            // All of `eax` is zero. Nothing traps any more.
+            self.vector1(VPTEST, u, u);
+            self.asm.set(Cc::Ne, RAX);
+            self.asm.shift(Width::B32, Shift::Shl, RAX, INEXACT);
+            self.asm.alu_to(Width::B32, Alu::Or, fpsr, RAX);
+        }
         let size = match lanes {
             Lanes::One => Size::H,
             Lanes::Low => Size::D,

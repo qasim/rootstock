@@ -264,6 +264,22 @@ impl Emitter<'_> {
                 vn,
                 fbits,
             } => self.lanes_from_integers(signed, Shape { lanes, esz }, fbits, vd, vn),
+            Inst::VFixed {
+                to_int: true,
+                signed,
+                esz: esz @ (Size::S | Size::D),
+                lanes,
+                vd,
+                vn,
+                fbits,
+            } => {
+                let shape = Shape { lanes, esz };
+                match (signed, esz) {
+                    (true, _) => self.lanes_to_signed(None, shape, fbits, vd, vn),
+                    (_, Size::S) => self.lanes_to_unsigned(Round::Z, shape, fbits, vd, vn),
+                    _ => self.doubles_to_unsigned(Round::Z, shape, fbits, vd, vn),
+                }
+            }
             _ => return self.rare_float(inst),
         }
         Ok(())
@@ -1054,37 +1070,16 @@ impl Emitter<'_> {
                 self.check_lanes(shape, t, false);
                 self.write_lanes(vd, shape, t, true);
             }
-            V2Op::Fcvtzs => self.lanes_to_signed(None, shape, vd, vn),
-            V2Op::Fcvtns => self.lanes_to_signed(Some(TO_EVEN), shape, vd, vn),
-            V2Op::Fcvtms => self.lanes_to_signed(Some(DOWN), shape, vd, vn),
-            V2Op::Fcvtps => self.lanes_to_signed(Some(UP), shape, vd, vn),
-            V2Op::Fcvtas if shape.esz == Size::S => {
-                let [t, u, w] = self.vector_scratch();
-                let n = self.isolated(vn, shape, w);
-                self.look_at_lanes(shape, n);
-                // Tells of what is lost, and traps for what is out of reach.
-                self.vector1(VCVTTPS2DQ, u, n);
-                self.round_lanes_away(shape.packed_low(), t, n);
-                let to = self.vector_dest(vd, t);
-                self.vector1(VCVTTPS2DQ, to, t);
-                self.write_lanes(vd, shape, to, true);
-            }
-            V2Op::Fcvtzu if shape.esz == Size::S => self.lanes_to_unsigned(shape, vd, vn),
-            V2Op::Fcvtzu if shape.esz == Size::D => {
-                self.doubles_to_unsigned(Round::Z, shape, vd, vn)
-            }
-            V2Op::Fcvtnu if shape.esz == Size::D => {
-                self.doubles_to_unsigned(Round::N, shape, vd, vn)
-            }
-            V2Op::Fcvtmu if shape.esz == Size::D => {
-                self.doubles_to_unsigned(Round::M, shape, vd, vn)
-            }
-            V2Op::Fcvtpu if shape.esz == Size::D => {
-                self.doubles_to_unsigned(Round::P, shape, vd, vn)
-            }
-            V2Op::Fcvtau if shape.esz == Size::D => {
-                self.doubles_to_unsigned(Round::A, shape, vd, vn)
-            }
+            V2Op::Fcvtzs => self.lanes_to_signed(None, shape, 0, vd, vn),
+            V2Op::Fcvtns => self.lanes_to_signed(Some(TO_EVEN), shape, 0, vd, vn),
+            V2Op::Fcvtms => self.lanes_to_signed(Some(DOWN), shape, 0, vd, vn),
+            V2Op::Fcvtps => self.lanes_to_signed(Some(UP), shape, 0, vd, vn),
+            V2Op::Fcvtas => self.lanes_away_to_signed(shape, vd, vn),
+            V2Op::Fcvtzu => self.vector_to_unsigned(Round::Z, shape, vd, vn),
+            V2Op::Fcvtnu => self.vector_to_unsigned(Round::N, shape, vd, vn),
+            V2Op::Fcvtmu => self.vector_to_unsigned(Round::M, shape, vd, vn),
+            V2Op::Fcvtpu => self.vector_to_unsigned(Round::P, shape, vd, vn),
+            V2Op::Fcvtau => self.vector_to_unsigned(Round::A, shape, vd, vn),
             V2Op::Scvtf => self.lanes_from_integers(true, shape, 0, vd, vn),
             V2Op::Ucvtf => self.lanes_from_integers(false, shape, 0, vd, vn),
             V2Op::Frecpe | V2Op::Frsqrte if shape.esz == Size::S => {
@@ -1151,14 +1146,34 @@ impl Emitter<'_> {
         self.vector_write_low(vd, Size::D, t);
     }
 
+    /// The lanes times 2 to the power of `fbits`, in `scratch` if that isn't 0. Nothing is lost, and what is out of any integer's reach
+    /// stays so: a product too large would tell of that. `signed`: there may be numbers with a sign.
+    fn scaled(&mut self, shape: Shape, fbits: u8, signed: bool, n: Xmm, scratch: Xmm) -> Xmm {
+        if fbits == 0 {
+            return n;
+        }
+        let last = if shape.esz == Size::D { 1023 } else { 127 } - i32::from(fbits);
+        let most = power(shape.esz, last);
+        let limit = self.lanes_of(shape, most);
+        self.asm.vector(shape.of(MIN), scratch, n, limit);
+        if signed {
+            let limit = self.lanes_of(shape, most | sign(shape.esz));
+            self.asm.vector(shape.of(MAX), scratch, scratch, limit);
+        }
+        let scale = self.lanes_of(shape, power(shape.esz, fbits.into()));
+        self.asm.vector(shape.of(MUL), scratch, scratch, scale);
+        scratch
+    }
+
     /// To zero, or first rounded to an integer.
-    fn lanes_to_signed(&mut self, rounding: Option<u8>, shape: Shape, vd: V, vn: V) {
-        let [t, u, _] = self.vector_scratch();
-        let mut n = match shape.esz {
+    fn lanes_to_signed(&mut self, rounding: Option<u8>, shape: Shape, fbits: u8, vd: V, vn: V) {
+        let [t, ..] = self.vector_scratch();
+        let n = match shape.esz {
             Size::S => self.isolated(vn, shape, t),
             _ => self.source(vn, shape, t),
         };
         self.look_at_lanes(shape, n);
+        let mut n = self.scaled(shape, fbits, true, n, t);
         if let Some(rounding) = rounding {
             // All lanes of S, as the conversion below reads them.
             let op = shape.packed(VROUNDPS, shape.of(ROUND));
@@ -1170,54 +1185,136 @@ impl Emitter<'_> {
             self.vector1(VCVTTPS2DQ, to, n);
             return self.write_lanes(vd, shape, to, true);
         }
+        self.cut_doubles(shape, vd, n);
+    }
+
+    /// FCVTAS. The conversion before the rounding tells of what is lost, and traps for what is out of reach.
+    fn lanes_away_to_signed(&mut self, shape: Shape, vd: V, vn: V) {
+        let [t, u, w] = self.vector_scratch();
+        if shape.esz == Size::S {
+            let n = self.isolated(vn, shape, w);
+            self.look_at_lanes(shape, n);
+            self.vector1(VCVTTPS2DQ, u, n);
+            self.round_lanes_away(shape.packed_low(), t, n);
+            let to = self.vector_dest(vd, t);
+            self.vector1(VCVTTPS2DQ, to, t);
+            return self.write_lanes(vd, shape, to, true);
+        }
+        let n = self.source(vn, shape, w);
+        self.look_at_lanes(shape, n);
+        if self.avx512() && shape.lanes == Lanes::Full {
+            self.vector1(VCVTTPD2QQ, u, n);
+        } else {
+            self.cut_to_general(shape, n);
+        }
+        self.round_lanes_away(shape, t, n);
+        self.cut_doubles(shape, vd, t);
+    }
+
+    /// The register = the integer parts of doubles.
+    fn cut_doubles(&mut self, shape: Shape, vd: V, n: Xmm) {
+        let [t, ..] = self.vector_scratch();
         if self.avx512() && shape.lanes == Lanes::Full {
             let to = self.vector_dest(vd, t);
             self.vector1(VCVTTPD2QQ, to, n);
             return self.vector_write(vd, to);
         }
-        self.cut(Size::D, Width::B64, RAX, n);
-        let mut high = None;
-        if shape.lanes == Lanes::Full {
-            self.asm.vector(VUNPCKHPD, u, n, n);
-            self.cut(Size::D, Width::B64, RCX, u);
-            high = Some(RCX);
-        }
+        let high = self.cut_to_general(shape, n);
         self.write_general_lanes(vd, high);
     }
 
-    /// FCVTZU to 32 bits. x86's conversion is to a signed integer: what is out of its reach is left to
-    /// the runtime above, and done here below, where programs count on getting 0.
-    fn lanes_to_unsigned(&mut self, shape: Shape, vd: V, vn: V) {
-        let [t, u, w] = self.vector_scratch();
-        let n = self.isolated(vn, shape, w);
-        let packed = shape.packed_low();
-        let n = if n.0 < 16 {
-            n
+    /// `rax` = the integer part of the first lane, and another register that of the second, if there is one.
+    fn cut_to_general(&mut self, shape: Shape, n: Xmm) -> Option<crate::asm::Gpr> {
+        let [_, u, _] = self.vector_scratch();
+        self.cut(Size::D, Width::B64, RAX, n);
+        if shape.lanes != Lanes::Full {
+            return None;
+        }
+        self.asm.vector(VUNPCKHPD, u, n, n);
+        self.cut(Size::D, Width::B64, RCX, u);
+        Some(RCX)
+    }
+
+    fn vector_to_unsigned(&mut self, round: Round, shape: Shape, vd: V, vn: V) {
+        if shape.esz == Size::S {
+            self.lanes_to_unsigned(round, shape, 0, vd, vn);
         } else {
+            self.doubles_to_unsigned(round, shape, 0, vd, vn);
+        }
+    }
+
+    /// To 32 bits. x86's conversion is to a signed integer: what is out of its reach is left to the runtime above, and done here
+    /// below, where programs count on getting 0. That is off the main way, as is any number with a sign.
+    fn lanes_to_unsigned(&mut self, round: Round, shape: Shape, fbits: u8, vd: V, vn: V) {
+        let [t, u, w] = self.vector_scratch();
+        let mut n = self.isolated(vn, shape, w);
+        let packed = shape.packed_low();
+        let sign = sign(Size::S);
+        // The instructions that look at signs know 16 registers.
+        if n.0 >= 16 {
             self.asm.vector_copy(w, n);
-            w
+            n = w;
+        }
+        if self.is_again() {
+            n = self.scaled(shape, fbits, true, n, w);
+            // Those that would be rounded to less than 0.
+            let (predicate, limit) = match round {
+                Round::Z | Round::P => (LESS_OR_EQUAL, power(Size::S, 0) | sign),
+                Round::N => (LESS, power(Size::S, -1) | sign),
+                Round::A => (LESS_OR_EQUAL, power(Size::S, -1) | sign),
+                Round::M => (LESS, 0),
+            };
+            let limit = self.asm.constant(splat(Size::S, limit));
+            self.compare_into(packed, predicate, u, n, limit);
+            self.asm.general_from(VMOVMSKPS, Width::B32, RAX, u);
+            self.asm.vector(VANDNPS, w, u, n);
+            n = w;
+        } else {
+            self.look_at_lanes(packed, n);
+            self.asm.general_from(VMOVMSKPS, Width::B32, RAX, n);
+            self.asm.test(Width::B32, RAX, RAX);
+            self.again_if(Cc::Ne);
+            n = self.scaled(shape, fbits, false, n, w);
+        }
+        let rounding = match round {
+            Round::Z => None,
+            Round::N => Some(TO_EVEN),
+            Round::P => Some(UP),
+            Round::M => Some(DOWN),
+            Round::A => {
+                // Tells of what is lost.
+                self.vector1(VCVTTPS2DQ, u, n);
+                self.round_lanes_away(packed, t, n);
+                n = t;
+                None
+            }
         };
-        let minus_one = self
-            .asm
-            .constant(splat(Size::S, power(Size::S, 0) | sign(Size::S)));
-        self.compare_into(packed, LESS_OR_EQUAL, u, n, minus_one);
-        self.asm.general_from(VMOVMSKPS, Width::B32, RAX, u);
-        self.asm.vector(VANDNPS, t, u, n);
+        if let Some(rounding) = rounding {
+            self.vector1_imm(VROUNDPS, t, n, rounding);
+            n = t;
+        }
         let to = self.vector_dest(vd, t);
-        self.vector1(VCVTTPS2DQ, to, t);
+        self.vector1(VCVTTPS2DQ, to, n);
         self.write_lanes(vd, shape, to, true);
-        // Only now that nothing traps any more: those were invalid.
-        let fpsr = Mem::state(core::mem::offset_of!(state::Cpu, fpsr));
-        self.asm.test(Width::B32, RAX, RAX);
-        self.asm.set(Cc::Ne, RAX);
-        self.asm.alu_to(Width::B32, Alu::Or, fpsr, RAX);
+        if self.is_again() {
+            // Only now that nothing traps any more. Programs that do this do it often, and whoever only looks waits for nobody.
+            self.asm.test(Width::B32, RAX, RAX);
+            let none = self.asm.skip_if(Cc::E);
+            let fpsr = Mem::state(core::mem::offset_of!(state::Cpu, fpsr));
+            self.asm.test_imm(Width::B32, fpsr, 1);
+            let told = self.asm.skip_if(Cc::Ne);
+            self.asm.alu_imm(Width::B32, Alu::Or, fpsr, 1);
+            self.asm.land(told);
+            self.asm.land(none);
+        }
     }
 
     /// To 64 bits, one after the other.
-    fn doubles_to_unsigned(&mut self, round: Round, shape: Shape, vd: V, vn: V) {
+    fn doubles_to_unsigned(&mut self, round: Round, shape: Shape, fbits: u8, vd: V, vn: V) {
         let [t, _, w] = self.vector_scratch();
         let n = self.source(vn, shape, w);
         self.look_at_lanes(shape, n);
+        let n = self.scaled(shape, fbits, true, n, w);
         if shape.lanes == Lanes::One {
             self.unsigned_to_general(true, round, Size::D, (Size::D, n), RAX, Emitter::rare_if);
             return self.write_general_lanes(vd, None);
