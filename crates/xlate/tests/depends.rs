@@ -2357,12 +2357,16 @@ fn no_store_goes_by_the_value_where_something_is_left_of_a_load_in_between() {
     /// More than a page has.
     const EACH: u64 = 1 << 12;
     const PAGES: u64 = 40;
+    /// Tried each time as well. Programs 4268953657 and 4234006650 lie there: loops that do the same store twice, of which only the later one
+    /// has something left of a load.
+    const KNOWN: [u64; 2] = [1_042_225, 1_033_693];
     let memory = Box::new(Shared([const { AtomicU64::new(0) }; WORDS]));
     let base = memory.0[0].as_ptr() as u64;
     let first = number("DEPENDS_FIRST").unwrap_or(0);
     let (mut stores, mut depend, mut strict, mut wrong, mut free) = (0, 0, 0, 0, 0);
     let (mut tried, mut words_of_all) = (0, 0);
-    for page_number in first..first + number("DEPENDS").unwrap_or(PAGES) {
+    let pages = first..first + number("DEPENDS").unwrap_or(PAGES);
+    for page_number in KNOWN.into_iter().chain(pages) {
         let (words, programs) = page(page_number * EACH, base);
         let mut machine = Machine::new(words);
         if page_number % 2 == 1 {
@@ -2393,8 +2397,12 @@ fn no_store_goes_by_the_value_where_something_is_left_of_a_load_in_between() {
                 let place = |stored: &Stored| CODE_AT + 4 * (*at as u64 + stored.held.pc as u64);
                 let exact: Vec<bool> = (seen.stored.iter())
                     .map(|stored| {
-                        slow.next_if(|its| **its == (place(stored), stored.at, stored.value))
-                            .is_some()
+                        let place = (place(stored), stored.at, stored.value);
+                        slow.next_if(|its| {
+                            // X30 says where the code is, and flags that nobody reads need not be there.
+                            its.place == place && its.x[..30] == stored.held.x[..30]
+                        })
+                        .is_some()
                     })
                     .collect();
                 let say = |what: &str| {
