@@ -8,6 +8,10 @@ QEMU, must have the same one.
 
 ## Unreleased
 
+### Fixed
+
+- A loop that takes roots of negative numbers no longer stops the virtual processor for each of them. Compilers make such loops of `sqrt(d > 0 ? d : 0)`, as in a ray tracer.
+
 ## 0.1.0-beta.5 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.4. The state of a suspended machine has the same form as in beta.4, so one that was suspended under

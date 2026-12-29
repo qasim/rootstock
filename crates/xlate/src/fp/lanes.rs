@@ -8,7 +8,7 @@ use a64::{Inst, Lanes, Round, Size, V, V2Op, V3Op, VAcrossOp, VNarrowOp, VPairOp
 use unit::Ctx;
 
 use super::{AS_MXCSR, DOWN, QUIET, TO_EVEN, TO_ZERO, UP, power, width};
-use crate::asm::{Alu, Cc, Mem, RAX, RCX, RDX, Rm, Vm, Vop, Width, Xmm};
+use crate::asm::{Alu, Cc, Mem, RAX, RCX, RDX, Rm, Shift, Vm, Vop, Width, Xmm};
 use crate::emit::{Done, Emitter, Uncovered};
 use crate::vector::{SRLD, SRLDQ, SRLQ, Spread, number_bits, sign, splat};
 use crate::vop::*;
@@ -21,6 +21,7 @@ const GREATER_OR_EQUAL: u8 = 13;
 const GREATER: u8 = 14;
 const UNORDERED: u8 = 3;
 const EQUAL_OR_UNORDERED: u8 = 8;
+const LESS_QUIET: u8 = 0x11;
 
 /// An operation on S and on D: of one lane, and of all.
 #[derive(Clone, Copy)]
@@ -767,6 +768,48 @@ impl Emitter<'_> {
         [w, u]
     }
 
+    /// Whether this FSQRT is done by [this](Emitter::roots_of_any). With FPCR.DN each NaN goes to the runtime.
+    pub(super) fn meets_negatives(&self) -> bool {
+        self.has_met(self.word()) && !self.one_nan()
+    }
+
+    /// FSQRT where it has often met numbers below zero, whose roots x86 calls invalid. Of these it takes the root of zero, and puts ARM's
+    /// NaN into the lane. Compilers draw the root out of `sqrt(d > 0 ? d : 0)`, so a ray that misses a ball comes by here.
+    pub(super) fn roots_of_any(&mut self, shape: Shape, vd: V, vn: V) {
+        let [t, u, w] = self.vector_scratch();
+        let mut n = self.source(vn, shape, w);
+        if n.0 >= 16 {
+            self.vector1(VMOVAPS, w, n);
+            n = w;
+        }
+        let zero = self.asm.constant(0);
+        self.compare_into(shape, LESS_QUIET, t, n, zero);
+        self.asm.vector(VPANDN, u, t, n);
+        self.vector1(shape.of(SQRT), u, u);
+        // All of the exponent, and the first digit.
+        let digits = if shape.esz == Size::S { 22 } else { 51 };
+        let nan = self.lanes_of(shape, sign(shape.esz) - (1 << digits));
+        self.asm.vector(VPAND, w, t, nan);
+        self.asm.vector(VPOR, u, u, w);
+        let signs = shape.packed(VMOVMSKPS, VMOVMSKPD);
+        self.asm.general_from(signs, Width::B32, RAX, t);
+        self.tell_invalid_if(shape);
+        self.write_lanes(vd, shape, u, shape.lanes != Lanes::One);
+    }
+
+    /// Notes in FPSR that an operation was invalid if `eax` has the bit of any lane. Overwrites it.
+    fn tell_invalid_if(&mut self, shape: Shape) {
+        if shape.lanes == Lanes::One {
+            self.asm.alu_imm(Width::B32, Alu::And, RAX, 1);
+        } else {
+            // There are at most four bits.
+            self.asm.alu_imm(Width::B32, Alu::Add, RAX, 15);
+            self.asm.shift(Width::B32, Shift::Shr, RAX, 4);
+        }
+        let fpsr = Mem::state(core::mem::offset_of!(state::Cpu, fpsr));
+        self.asm.alu_to(Width::B32, Alu::Or, fpsr, RAX);
+    }
+
     /// FRECPS: 2 - n * m. Zero times infinity is invalid for x86, and then the runtime makes it 0, or [this](Emitter::zero_together). A NaN
     /// in `n` changes its sign on ARM.
     fn reciprocal_step(&mut self, shape: Shape, vd: V, vn: V, vm: V) {
@@ -1032,6 +1075,7 @@ impl Emitter<'_> {
                 self.asm.vector(VXORPS, to, n, signs);
                 self.write_lanes(vd, shape, to, clear);
             }
+            V2Op::Fsqrt if self.meets_negatives() => self.roots_of_any(shape, vd, vn),
             V2Op::Fsqrt => {
                 let [t, ..] = self.vector_scratch();
                 let n = self.second(vn, shape, t);

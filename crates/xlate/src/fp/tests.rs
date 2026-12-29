@@ -1111,6 +1111,104 @@ fn steps_to_a_quotient_and_a_root_learn_of_zero_and_infinity() {
     }
 }
 
+/// As it is for rays that pass by a ball: a compiler draws the root out of `sqrt(d > 0 ? d : 0)`. Once a root has met that often, it gives
+/// the right answer by itself for negative numbers and all others.
+#[test]
+fn roots_learn_of_negative_numbers() {
+    let (scalars, vectors) = (forms(), vector_forms());
+    let is_root = |&word: &u32| match decode(word) {
+        Inst::Fp1 { op, size, .. } => op == Fp1Op::Sqrt && size != Size::H,
+        Inst::V2 { op, esz, .. } => op == V2Op::Fsqrt && esz != Size::H,
+        _ => false,
+    };
+    let all = scalars.values().chain(vectors.values()).flatten();
+    let words: Vec<u32> = all.copied().filter(is_root).collect();
+    assert!(words.len() >= 5, "{words:x?}");
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    for features in [Features::default(), Features::AVX512] {
+        let plan = Plan::new(features);
+        if plan.features.has(Features::AVX512) && !is_x86_feature_detected!("avx512vl") {
+            continue;
+        }
+        for (&word, [d, n]) in words.iter().flat_map(|word| {
+            [[0, 1], [1, 1], [30, 17], [15, 31]].map(|registers| (word, registers))
+        }) {
+            let translator = Counting(Translator::new(plan.clone()), 0);
+            let mut tester = Tester::new(translator, plan.clone()).unwrap();
+            let root = word & !0x3ff | n << 5 | d;
+            // mov vn, v20 before it, subs x1, x1, #1 and b.ne to the first behind it.
+            let words = [
+                0x4ea0_1c00 | 20 << 16 | 20 << 5 | n,
+                root,
+                0xf100_0421,
+                0x54ff_ffa1,
+            ];
+            let inst = decode(root);
+            let size = match inst {
+                Inst::Fp1 { size, .. } | Inst::V2 { esz: size, .. } => size,
+                _ => panic!("{inst}"),
+            };
+            let mut run = |rounds: u64, fpcr: u32, number: &dyn Fn(usize) -> u64| {
+                let mut before = State {
+                    x: [0; 31],
+                    sp: 0,
+                    pc: CODE_AT,
+                    nzcv: 0,
+                    v: [!0; 32],
+                    fpcr,
+                    fpsr: 0,
+                };
+                before.x[1] = rounds;
+                for lane in (0..128 / size.bits() as usize).rev() {
+                    before.v[20] = before.v[20] << size.bits() | u128::from(number(lane));
+                }
+                let mut moved = before;
+                moved.v[n as usize] = before.v[20];
+                let (after, _) = expected(&moved, &[root]);
+                let mut now = before;
+                let mut memory = Window {
+                    at: WINDOW_AT,
+                    bytes: &mut window,
+                };
+                let outcome = tester.run(&words, &mut now, &mut memory);
+                assert_eq!(
+                    (outcome, now.v, now.fpsr),
+                    (Outcome::Done, after.v, after.fpsr),
+                    "{inst}: {before:x?}"
+                );
+                tester.translator().1
+            };
+            let minus = 1 << (size.bits() - 1);
+            let four = power_of_two(size, 2);
+            assert_eq!(run(1000, 0, &|_| four | minus), 100, "{inst}");
+            let infinity = if size == Size::S {
+                0x7f80_0000
+            } else {
+                0x7ff0 << 48
+            };
+            let quiet = infinity | infinity >> 1;
+            let numbers = [four, 0, infinity, quiet, 1, 3, power_of_two(size, -3)]
+                .map(|positive| [positive, positive | minus])
+                .concat();
+            for first in 0..numbers.len() {
+                for step in 0..numbers.len() {
+                    let number = |lane: usize| numbers[(first + lane * step) % numbers.len()];
+                    assert_eq!(run(1, 0, &number), 100, "{inst}");
+                }
+            }
+            // Others may go to the runtime, but the answers are the same: a signaling NaN, and each mode of FPCR.
+            for fpcr in [0, 1 << 24, 1 << 25, 1 << 22, 2 << 22, 3 << 22] {
+                for first in 0..numbers.len() {
+                    run(1, fpcr, &|lane| {
+                        [infinity | 1, numbers[(first + lane) % numbers.len()]][lane.min(1)]
+                    });
+                    run(1, fpcr, &|lane| numbers[(first + lane * 3) % numbers.len()]);
+                }
+            }
+        }
+    }
+}
+
 /// Of a loop that divides zero by zero only the first rounds need help.
 #[test]
 fn a_quotient_of_zeros_does_without_help_once_there_were_many() {

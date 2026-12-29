@@ -31,7 +31,7 @@ mod halves;
 mod lanes;
 mod products;
 
-use a64::{Cond, Fp1Op, Fp2Op, Fp3Op, Inst, Lanes, Reg, Round, Size, V, V3Op, decode};
+use a64::{Cond, Fp1Op, Fp2Op, Fp3Op, Inst, Lanes, Reg, Round, Size, V, V2Op, V3Op, decode};
 use state::Flags;
 use unit::Ctx;
 
@@ -79,13 +79,23 @@ const fn width(sf: bool) -> Width {
 }
 
 /// Whether a unit does the instruction `word` by itself for all operands once it has met some that it
-/// didn't: a quotient of zeros, or a step to one or to a root, of zero and infinity.
+/// didn't: a quotient of zeros, a step to one or to a root, of zero and infinity, or the root of a negative number.
 #[must_use]
 pub fn learns(word: u32) -> bool {
     let size = match decode(word) {
         Inst::Fp2 {
             op: Fp2Op::Div,
             size,
+            ..
+        }
+        | Inst::Fp1 {
+            op: Fp1Op::Sqrt,
+            size,
+            ..
+        }
+        | Inst::V2 {
+            op: V2Op::Fsqrt,
+            esz: size,
             ..
         }
         | Inst::V3 {
@@ -672,6 +682,13 @@ impl Emitter<'_> {
             self.asm.vector(VSQRTSS, t, t, t);
             self.check_nan(Size::S, t);
             return self.write_half(vd, t);
+        }
+        if self.meets_negatives() {
+            let shape = lanes::Shape {
+                lanes: Lanes::One,
+                esz: size,
+            };
+            return self.roots_of_any(shape, vd, vn);
         }
         let to = self.result(vd, !self.one_nan());
         self.alone(by(size, VSQRTSS, VSQRTSD), None, size, to, vn);
