@@ -135,8 +135,8 @@ BARE_ONLY=exclusives cargo test -p run-vm --test windows -- --ignored
 ```
 
 Without `BARE_ONLY` the last one runs all programs, in under a minute. Virtualization has to be on in the PC's firmware as well. Where other programs keep all CPUs busy, a test may fail for
-want of time: run it once more by itself, with its name at the end of the command. Rust needs a linker for programs of Windows, and rustup's installer offers Microsoft's. These commands were
-tried in a fresh clone with the toolchain `x86_64-pc-windows-gnullvm`, which has clang's.
+want of time: run it once more by itself, with its name at the end of the command. The tests with 16 and 20 vCPUs pass on a PC with 12 threads, and ran out of time on Windows Server with 4. Rust needs a linker for programs of Windows, and rustup's installer offers Microsoft's. These commands were
+tried in a fresh clone with the toolchain `x86_64-pc-windows-gnullvm`, which has clang's, and GitHub runs them with rustup's usual one, `x86_64-pc-windows-msvc`.
 
 What has passed there: [docs/windows.md](../../docs/windows.md).
 
