@@ -47,7 +47,7 @@ impl Emitter<'_> {
                 ..
             } => {
                 let w = width(size)?;
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(size.bytes(), base);
                 self.atomic(op, w, rs, rt, Mem::at(base, 0));
             }
@@ -55,7 +55,7 @@ impl Emitter<'_> {
                 size, rs, rt, rn, ..
             } => {
                 let w = width(size)?;
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(size.bytes(), base);
                 // Without its upper half for 32 bits, as `eax` is written only where they differ.
                 let compared = if w == Width::B64 { w } else { Width::B32 };
@@ -71,7 +71,7 @@ impl Emitter<'_> {
                 rn,
                 ..
             } => {
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(8, base);
                 self.join(RAX, rs, after(rs));
                 self.join(RDX, rt, after(rt));
@@ -97,7 +97,7 @@ impl Emitter<'_> {
             }
             Inst::LoadEx { size, rt, rn, .. } => {
                 let w = width(size)?;
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(size.bytes(), base);
                 self.asm.zero_extend(w, RAX, Mem::at(base, 0));
                 self.asm.store(Width::B64, READ, RAX);
@@ -111,7 +111,7 @@ impl Emitter<'_> {
                 rn,
                 ..
             } => {
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(8, base);
                 self.asm.mov(Width::B64, RAX, Mem::at(base, 0));
                 self.asm.store(Width::B64, READ, RAX);
@@ -125,7 +125,7 @@ impl Emitter<'_> {
                 rn,
                 ..
             } => {
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 let [both, ..] = self.plan.vector_scratch().map(Xmm);
                 // Faults where the address is not aligned, as ARM does.
                 self.asm.vector_load(both, Mem::at(base, 0));
@@ -140,7 +140,7 @@ impl Emitter<'_> {
                 size, rs, rt, rn, ..
             } => {
                 let w = width(size)?;
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(size.bytes(), base);
                 let new = self.read(rt, RDX);
                 self.store_exclusive(rs, rn, base, size.bytes(), |asm, at| {
@@ -155,7 +155,7 @@ impl Emitter<'_> {
                 rn,
                 ..
             } => {
-                let base = self.base(rn, RCX);
+                let base = self.asked_base(rn, RCX);
                 self.fault_across_16(8, base);
                 self.join(RDX, rt, rt2);
                 self.store_exclusive(rs, rn, base, 8, |asm, at| {
@@ -340,10 +340,10 @@ impl Emitter<'_> {
             && let Some(home) = self.home(rn).filter(|&home| home != RBX)
         {
             self.displace(&[RBX]);
-            return home;
+            return self.asked_base(rn, home);
         }
         self.displace(&[RBX, RSI]);
-        self.base(rn, RSI)
+        self.asked_base(rn, RSI)
     }
 
     // ------------------------------------------------------------------ alignment

@@ -145,7 +145,7 @@ impl Emitter<'_> {
                 field: PstateField::Pan,
                 imm,
             } if el1 => {
-                if imm & 1 == 0 {
+                if imm & 1 == 0 && !self.plan.wide {
                     let start = self.asm.position();
                     // PAN is all that keeps EL1 from the tables of before.
                     self.asm.test_imm(Width::B32, SWITCHED, 1);
@@ -155,17 +155,21 @@ impl Emitter<'_> {
                 // The field first: whoever comes in between sets AC from it.
                 let field = private(offset_of!(Private, pan));
                 self.asm.store_imm(Width::B64, field, (imm & 1).into());
-                self.asm.user_access(imm & 1 == 0);
+                // In a wide machine every access to the low half is done by hand, and that sees the field.
+                if !self.plan.wide {
+                    self.asm.user_access(imm & 1 == 0);
+                }
             }
             // The host finds field and value in the word.
             Inst::MsrImm { .. } => self.stub(Stub::SysWrite),
             Inst::Sys { op: DC_ZVA, rt } => {
                 let [zero, ..] = self.vector_scratch();
-                let at = self.base(rt, RAX);
+                let at = self.asked_base(rt, self.apart_from_ask());
                 if at != RAX {
                     self.asm.mov(Width::B64, RAX, at);
                 }
                 self.asm.alu_imm(Width::B64, Alu::And, RAX, -64);
+                self.asm.is_asked(RAX);
                 self.asm.vector(VPXOR, zero, zero, zero);
                 // Whoever comes in between the two leaves the upper half zero (docs/interfaces.md, section 9, rule 2),
                 // and gives it back to the second: no state shows a block that is zero in part. Another CPU may see
@@ -177,7 +181,7 @@ impl Emitter<'_> {
             }
             // Programs may use them where SCTLR_EL1 lets them, which only the host can see for those.
             Inst::Sys { op, rt } if el1 && cleans_address(op) => {
-                let at = self.base(rt, RAX);
+                let at = self.asked_base(rt, self.apart_from_ask());
                 self.asm.zero_extend(Width::B8, RAX, Mem::at(at, 0));
             }
             Inst::Sys { op, .. } if el1 && cleans_set(op) => {}
@@ -526,23 +530,30 @@ impl Emitter<'_> {
         isb && !self.steps()[at + 1].leader
     }
 
-    /// XPACI and XPACD: bits 63 to 47 become bit 55, but for a tag of data in the low half, which stays.
+    /// A scratch register that [`Emitter::ask`] doesn't need, or `rax` where nobody asks.
+    fn apart_from_ask(&self) -> Gpr {
+        if self.plan.wide { RCX } else { RAX }
+    }
+
+    /// XPACI and XPACD: bits 63 to 47 become bit 55, but for a tag of data in the low half, which stays. In a wide machine an address has
+    /// one bit more.
     ///
     /// As no pointer gets a signature, most have them all the same already, and nothing is to be done. A
     /// kernel also asks it of what it has packed into a pointer.
     fn strip(&mut self, data: bool, rd: Reg) {
+        let bits = if self.plan.wide { 48 } else { 47 };
         if self.is_again() {
-            const ADDRESS: u64 = (1 << 47) - 1;
+            let address = (1_u64 << bits) - 1;
             const TAG: u64 = 0xff << 56;
             let tag = data && self.ctx.has(Ctx::TBI);
             let from = self.read(rd, RAX);
             self.asm.mov(Width::B64, RCX, from);
             self.asm.shift(Width::B64, Shift::Shl, RCX, 8);
             self.asm.shift(Width::B64, Shift::Sar, RCX, 63);
-            self.asm.shift(Width::B64, Shift::Shl, RCX, 47);
+            self.asm.shift(Width::B64, Shift::Shl, RCX, bits);
             // In the high half all of them get set, those of a tag too.
             self.asm
-                .mov_imm(RDX, if tag { ADDRESS | TAG } else { ADDRESS });
+                .mov_imm(RDX, if tag { address | TAG } else { address });
             self.asm.alu(Width::B64, Alu::And, RDX, from);
             self.asm.alu(Width::B64, Alu::Or, RDX, RCX);
             return self.write(rd, RDX);
@@ -551,12 +562,12 @@ impl Emitter<'_> {
         self.asm.mov(Width::B64, RAX, from);
         if self.ctx.has(Ctx::EL1) {
             // The kernel's own have them all set: from -1 and 0 to 0 and 1.
-            self.asm.shift(Width::B64, Shift::Sar, RAX, 47);
+            self.asm.shift(Width::B64, Shift::Sar, RAX, bits);
             self.asm.alu_imm(Width::B32, Alu::Add, RAX, 1);
             self.asm.alu_imm(Width::B32, Alu::Cmp, RAX, 1);
             self.again_if(Cc::A);
         } else {
-            self.asm.shift(Width::B64, Shift::Shr, RAX, 47);
+            self.asm.shift(Width::B64, Shift::Shr, RAX, bits);
             self.again_if(Cc::Ne);
         }
     }

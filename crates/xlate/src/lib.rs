@@ -165,7 +165,8 @@ fn can_be_together(plan: &Plan, ctx: Ctx, all: &Rounds) -> bool {
     let as_always = cfg!(feature = "count") || ctx.has(Ctx::FP_TRAPPED);
     // The words are worked on where they are.
     let has_home = |v: &a64::V| matches!(plan.map.v[usize::from(v.0)], Home::Reg(_));
-    !as_always && all.words.iter().all(has_home)
+    // They are done in more registers than a wide machine has.
+    !as_always && !plan.wide && all.words.iter().all(has_home)
 }
 
 fn emit(emitter: &mut Emitter<'_>, inst: &Inst) -> Done {

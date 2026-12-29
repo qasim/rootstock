@@ -239,6 +239,37 @@ const FLAGS: [u32; 18] = [
     0xdac1_43e0, // xpaci x0
 ];
 
+#[test]
+fn a_pointer_without_its_signature_has_as_many_bits_as_an_address() {
+    const XPACI: u32 = 0xdac1_43e0; // xpaci x0
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut bytes = Box::new([0; WINDOW_BYTES]);
+    for (plan, bits) in [
+        (Plan::new(Features::default()), 47),
+        (Plan::for_wide(Features::default()), 48),
+    ] {
+        let mut tester = Tester::new(Translator::new(plan.clone()), plan).unwrap();
+        for signed in [0x2a24_d6ff_a135_82c7, 0xd4b6_468e_0c4d_929a_u64] {
+            let mut memory = Window {
+                at: WINDOW_AT,
+                bytes: &mut bytes,
+            };
+            let mut state = START;
+            state.x[0] = signed;
+            let outcome = tester.run(&[XPACI], &mut state, &mut memory);
+            assert_eq!(outcome, Outcome::Done);
+            let above = u64::MAX << bits;
+            let is_high = signed >> 55 & 1 != 0;
+            let plain = if is_high {
+                signed | above
+            } else {
+                signed & !above
+            };
+            assert_eq!(state.x[0], plain, "{signed:#x} with {bits} bits");
+        }
+    }
+}
+
 /// Three in one unit do what they do one by one, however each leaves the flags for the next.
 #[test]
 fn flags_pass_from_one_instruction_to_another() {

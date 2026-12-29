@@ -7,6 +7,7 @@ extern crate alloc;
 mod flags;
 mod plan;
 mod vcpu;
+pub mod wide;
 
 pub use flags::{ARITHMETIC, Flags, Nzcv, holds, of_operands, of_values, to_arm, to_eflags};
 pub use plan::{Features, Plan, host};

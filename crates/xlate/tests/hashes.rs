@@ -302,13 +302,24 @@ fn with_sha_512() -> Features {
     Features(own.0 & !Features::AVX512.0).with(Features::SHA512)
 }
 
+/// Those whose units do the rounds together. A wide machine has too few registers for that.
+fn plans_with_rounds() -> impl Iterator<Item = Plan> {
+    plans().into_iter().filter(|plan| !plan.wide)
+}
+
 /// The plans of machines of every kind, and those of Linux and macOS.
 fn plans() -> Vec<Plan> {
     let own = features();
     let few = Features(own.0 & Features::GFNI.0);
     let kinds = [Features::default(), few, own, with_sha_512()];
     kinds
-        .map(|features| [Plan::new(features), Plan::for_macos(features)])
+        .map(|features| {
+            [
+                Plan::new(features),
+                Plan::for_macos(features),
+                Plan::for_wide(features),
+            ]
+        })
         .concat()
 }
 
@@ -347,7 +358,7 @@ fn any_choice(random: &mut Random, plan: &Plan) -> Choice {
 #[test]
 fn a_block_of_sha_512_at_once_gives_what_its_instructions_give() {
     let mut random = Random(17);
-    for plan in plans() {
+    for plan in plans_with_rounds() {
         let mut tester = Tester::new(Translator::new(plan.clone()), plan.clone()).unwrap();
         for times in 0..40 {
             let choice = if times == 0 {
@@ -503,7 +514,7 @@ fn the_digest_of_a_known_message_is_the_known_one() {
                 );
                 block.block.words.insert(middle, 0xd503_201f);
             }
-            assert_eq!(block.are_one(&plan), together);
+            assert_eq!(block.are_one(&plan), together && !plan.wide);
             let (mut state, mut memory) = (block.from, block.memory.clone());
             let mut window = Window {
                 at: WINDOW_AT,
@@ -561,7 +572,7 @@ fn many_blocks_of_sha_512_give_what_each_gives_alone() {
 #[test]
 fn an_interrupt_in_a_block_of_sha_512_finds_the_state_of_an_instruction() {
     let mut random = Random(29);
-    for plan in plans() {
+    for plan in plans_with_rounds() {
         let mut tester = Tester::new(Translator::new(plan.clone()), plan.clone()).unwrap();
         let choice = any_choice(&mut random, &plan);
         let together = Together::new(choice, &mut random, CONSTANTS).rounds_alone();
@@ -631,7 +642,7 @@ fn an_interrupt_in_a_block_of_sha_512_finds_the_state_of_an_instruction() {
 #[test]
 fn a_fault_in_a_block_of_sha_512_is_the_loads_own() {
     let mut random = Random(31);
-    for plan in plans() {
+    for plan in plans_with_rounds() {
         for missing in [1, 2, 9, 17, 31, 32] {
             let mut tester = Tester::new(Translator::new(plan.clone()), plan.clone()).unwrap();
             let choice = any_choice(&mut random, &plan);
@@ -781,7 +792,7 @@ impl Translate for Ending {
 #[test]
 fn rounds_of_sha_512_are_apart_where_another_unit_begins_in_them() {
     let mut random = Random(47);
-    for plan in plans() {
+    for plan in plans_with_rounds() {
         let choice = any_choice(&mut random, &plan);
         let together = Together::new(choice, &mut random, CONSTANTS);
         let first = together.block.rounds.start;

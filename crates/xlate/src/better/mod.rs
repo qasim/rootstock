@@ -223,7 +223,11 @@ pub enum No {
 ///
 /// There is nothing that it knows how to make better. If the path has a loop, this says why that has none.
 pub fn improve(asked: &Improve<'_>, out: &mut Unit) -> Result<(), No> {
-    if asked.ctx.has(Ctx::SINGLE_STEP) || asked.entry as usize >= asked.words.len() {
+    // It gives registers away that a wide machine needs.
+    if asked.plan.wide
+        || asked.ctx.has(Ctx::SINGLE_STEP)
+        || asked.entry as usize >= asked.words.len()
+    {
         return Err(No::Context);
     }
     // The last page may have fewer.

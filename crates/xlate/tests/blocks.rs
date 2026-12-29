@@ -250,6 +250,12 @@ fn hold_large(kind: Kind, by: By, how: How, count: u32, first: u32) -> Result<()
     })
 }
 
+/// Whether an instruction's result has to do with how many bits an address has.
+fn has_xpac(block: &Case) -> bool {
+    let mut words = block.words.iter();
+    words.any(|&word| matches!(a64::decode(word), a64::Inst::Xpac { .. }))
+}
+
 /// Compares the blocks with these numbers. `numbers` gets which plan it is for, and of how many. `how`: see [`How`].
 fn compare(
     kind: Kind,
@@ -262,8 +268,13 @@ fn compare(
     let maker = Maker::new(&TABLE);
     // What every CPU has, and all that this one has: other registers, and other code. Both for either guest. They
     // take turns.
-    let plans = [Features::default(), features()]
-        .map(|features| [Plan::new(features), Plan::for_macos(features)]);
+    let plans = [Features::default(), features()].map(|features| {
+        [
+            Plan::new(features),
+            Plan::for_macos(features),
+            Plan::for_wide(features),
+        ]
+    });
     let plans = plans.as_flattened();
     let turns = plans.len() as u32;
     for (turn, plan) in (0..).zip(plans) {
@@ -274,7 +285,9 @@ fn compare(
             },
             joins: how == How::Joined,
         };
-        let numbers = numbers(&maker, turn, turns).into_iter();
+        // The chip's kernel had addresses of 47 bits, and this one of 48.
+        let is_recorded = |&number: &u32| !(plan.wide && has_xpac(&maker.block(kind, number)));
+        let numbers = numbers(&maker, turn, turns).into_iter().filter(is_recorded);
         let mut tester = match by {
             By::Hand => Tester::by_hand(translator, plan.clone()),
             _ => Tester::new(translator, plan.clone()),

@@ -189,6 +189,12 @@ pub struct Private {
     pub behind: Apart<{ (REGS - USED - 112) / 8 }>,
     /// The host's own, numbered as it likes. Those of a host with 48 meet nothing but the places of V8 to V31, see [`Vcpu::SAME`].
     pub regs: [u64; HOST_REGS],
+    /// In a wide machine: whose the 512 parts of 512 GiB are, for the tests of a stretch with `LDTR` and `STTR`. The byte of a part of the
+    /// low half has [`Private::NOT_USERS`] if units must not do these there or 4 KiB on, and that of a part of the high half
+    /// [`Private::NOT_KERNELS`] if that holds for any other access while AC is set.
+    pub parts: [u8; 512],
+    /// Of which change `parts` tells, as the host counts them.
+    pub parts_change: u64,
 }
 
 /// What a host needs to go to code of a level by itself: its lookup table is current, and this is its return
@@ -205,6 +211,9 @@ pub struct Ready {
 impl Private {
     /// Is no page's address.
     pub const NO_PAGE: u64 = 1;
+    /// Of [`Private::parts`].
+    pub const NOT_USERS: u8 = 1;
+    pub const NOT_KERNELS: u8 = 2;
 }
 
 impl Ready {
@@ -253,6 +262,8 @@ impl Vcpu {
             switched: 0,
             ready: [Ready::NOT; 2],
             regs: [0; HOST_REGS],
+            parts: [Private::NOT_USERS | Private::NOT_KERNELS; 512],
+            parts_change: 0,
         },
     };
 }
@@ -311,12 +322,13 @@ impl Cpu {
             || self.came_between() && (self.excl_addr ^ va) & !Cpu::BETWEEN_BITS == 0
     }
 
-    /// Where the last load-exclusive was, if the monitor is not open.
+    /// Where the last load-exclusive was, if the monitor is not open. In a wide machine it is a guess for an address with a tag.
     #[must_use]
-    pub const fn exclusive_address(&self) -> Option<u64> {
+    pub const fn exclusive_address(&self, wide: bool) -> Option<u64> {
         let address = if self.came_between() {
-            // As every bit from 47 on is in an address that x86 has a page for, but for a tag.
-            let sign = if self.excl_addr >> 47 & 1 != 0 {
+            // As every bit from 47 on is in an address that x86 has a page for, but for a tag. With 48 bits only those above say it.
+            let bit = if wide { 63 } else { 47 };
+            let sign = if self.excl_addr >> bit & 1 != 0 {
                 Cpu::BETWEEN_BITS
             } else {
                 0
@@ -425,14 +437,14 @@ mod tests {
             cpu.excl_addr = va;
             for _ in 0..2 {
                 assert!(cpu.is_exclusive_at(va) && !cpu.is_exclusive_at(va ^ 8));
-                assert_eq!(cpu.exclusive_address(), Some(va));
+                assert_eq!(cpu.exclusive_address(false), Some(va));
                 cpu.come_between();
                 assert!(cpu.came_between() && cpu.excl_addr != va);
             }
         }
         let mut open = Cpu::RESET;
         open.come_between();
-        assert_eq!(open.exclusive_address(), None);
+        assert_eq!(open.exclusive_address(false), None);
         assert!(!open.is_exclusive_at(0));
     }
 

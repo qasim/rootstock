@@ -54,6 +54,18 @@ const ROUNDS_IN: [Gpr; 9] = [
     Gpr(13),
     Gpr(14),
 ];
+/// The same where some registers have what is added to addresses.
+const WIDE_ROUNDS_IN: [Gpr; 9] = [
+    Gpr(8),
+    Gpr(3),
+    Gpr(6),
+    Gpr(7),
+    Gpr(11),
+    Gpr(12),
+    Gpr(13),
+    Gpr(14),
+    Gpr(15),
+];
 
 /// SHA512H and SHA512H2 for the same rounds.
 struct Pair {
@@ -468,7 +480,7 @@ impl Emitter<'_> {
             }
             Sha256h | Sha256h2 => {
                 let first = op == Sha256h;
-                self.displace(&ROUNDS_IN);
+                self.displace(&self.rounds_in());
                 let both = if first {
                     self.other_half([d, n, m])
                 } else {
@@ -488,7 +500,7 @@ impl Emitter<'_> {
                 return Ok(());
             }
             Sha1c | Sha1p | Sha1m => {
-                self.displace(&ROUNDS_IN[..5]);
+                self.displace(&self.rounds_in()[..5]);
                 let state = self.four_sha1_rounds(op, [d, n, m]);
                 self.vector_from_words(d, &state);
                 self.put_back();
@@ -632,9 +644,17 @@ impl Emitter<'_> {
         state.rotate_right(1);
     }
 
+    fn rounds_in(&self) -> [Gpr; 9] {
+        if self.plan.wide {
+            WIDE_ROUNDS_IN
+        } else {
+            ROUNDS_IN
+        }
+    }
+
     /// Four rounds of SHA-256 in [`ROUNDS_IN`], and the new state there: from A to H.
     fn four_rounds_in_general(&mut self, [abcd, efgh]: [V; 2], words: V) -> [Gpr; 8] {
-        let [state @ .., last] = ROUNDS_IN;
+        let [state @ .., last] = self.rounds_in();
         let mut state: [Gpr; 8] = state;
         let halves = [self.vector_words(abcd, 1), self.vector_words(efgh, 2)];
         let words = self.vector_words(words, 0);
@@ -652,7 +672,7 @@ impl Emitter<'_> {
 
     /// Four rounds of SHA-1 by the function of this instruction in [`ROUNDS_IN`], and the new A to D there.
     fn four_sha1_rounds(&mut self, op: Crypto3Op, [abcd, e, words]: [V; 3]) -> [Gpr; 4] {
-        let [a, b, c, d, last, ..] = ROUNDS_IN;
+        let [a, b, c, d, last, ..] = self.rounds_in();
         let mut state = [a, b, c, d, last];
         let (old, first) = (self.vector_words(abcd, 1), self.vector_words(e, 2));
         let words = self.vector_words(words, 0);

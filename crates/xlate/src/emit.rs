@@ -21,7 +21,7 @@ use core::ops::Range;
 use core::sync::atomic::AtomicU64;
 
 use a64::{Cond, Inst, Reg, Shift, Size, V};
-use state::{Cpu, Plan, Vcpu, Work};
+use state::{Cpu, Plan, Vcpu, Work, host, wide};
 use unit::{Ctx, EntryPoint, Exit, FlagsAt, Low, MapId, Reloc, Row, Stub, Unit};
 
 use crate::asm::{self, Alu, Asm, Cc, Gpr, Mark, Mem, Moves, Near, RAX, RCX, RDX, Rm, Width, Xmm};
@@ -386,14 +386,23 @@ impl<'a> Emitter<'a> {
     ) -> Emitter<'a> {
         let steps = &region.steps[..];
         let entry = region.entry;
-        let mut maps = choose(region, entry, &plan.map, &mut buffers.maps);
+        let added = plan.wide.then_some(Gpr(host::ADDED));
+        let has_users = ctx.has(Ctx::EL1) && steps.iter().any(|step| is_users(&step.inst));
+        let for_users = added
+            .filter(|_| has_users)
+            .map(|_| Gpr(host::ADDED_FOR_USERS));
+        let kept = [added, for_users].into_iter().flatten();
+        let kept = kept.fold(0, |all, host| all | 1 << host.0);
+        let mut maps = choose(region, entry, &plan.map, kept, &mut buffers.maps);
         maps.name_in(take(&mut out.maps));
         let now = maps.plan();
         let mut places = take(&mut buffers.places);
         places.resize(steps.len(), None);
         let code = take(&mut out.code);
+        let mut asm = Asm::new(plan.vector_scratch(), code, &mut buffers.asm);
+        asm.added = added;
         Emitter {
-            asm: Asm::new(plan.vector_scratch(), code, &mut buffers.asm),
+            asm,
             plan,
             ctx,
             region,
@@ -531,10 +540,10 @@ impl<'a> Emitter<'a> {
             self.open = step.open;
             if !self.open {
                 // Whatever ended the stretch may have been another address space.
-                self.tested = Tested::default();
+                self.tested.shut();
             }
             self.instruction(step, emit);
-            if self.open {
+            if self.open || self.plan.wide {
                 for step in &steps[self.at..][..usize::from(self.fused)] {
                     self.tested.pass(&step.inst, step.defs.x);
                 }
@@ -612,6 +621,13 @@ impl<'a> Emitter<'a> {
         let start = self.asm.position();
         if open {
             self.asm.user_access(true);
+            if self.plan.wide {
+                let added = Gpr(host::ADDED_FOR_USERS);
+                self.asm.mov_imm(added, wide::EL0);
+            }
+        } else if self.plan.wide {
+            // PAN is none of the CPU's business there.
+            self.asm.user_access(false);
         } else {
             let pan = offset_of!(Vcpu, private) + offset_of!(state::Private, pan);
             self.asm.mov(Width::B64, RCX, Mem::state(pan));
@@ -689,14 +705,14 @@ impl<'a> Emitter<'a> {
             self.places[self.at] = Some(self.asm.position());
             self.headed = Some((before.asm, self.asm.position()));
         }
-        let mut result = emit(self, &step.inst);
+        let mut result = self.emit_or_leave(&step.inst, emit, before);
         let lost = self.lost.or(self.asm.flags_lost()).is_some();
         let spoiled = kept != 0 && lost && self.row_flags != FlagsAt::Saved;
         if result.is_ok() && (spoiled || self.wants_saved) {
             self.rewind(before);
             self.save(step.word, 1);
-            self.start();
-            result = emit(self, &step.inst);
+            let before = self.start();
+            result = self.emit_or_leave(&step.inst, emit, before);
             debug_assert!(!self.wants_saved, "it has what it asked for: {step:?}");
         }
         if result.is_err() {
@@ -718,6 +734,21 @@ impl<'a> Emitter<'a> {
         few.rposition(back).map(|last| last as u32 + 1)
     }
 
+    /// Emits the instruction. One of a wide machine whose code accesses what it hasn't asked about is done by hand
+    /// (docs/interfaces.md, section 8).
+    fn emit_or_leave(&mut self, inst: &Inst, emit: Emit, before: Before) -> Done {
+        self.asm.has_asked();
+        let done = emit(self, inst);
+        if done.is_ok() && self.asm.has_unasked() {
+            self.rewind(before);
+            self.start();
+            self.have_saved();
+            let jump = self.asm.jump();
+            self.leave(jump, Away::ByHand(None), false);
+        }
+        done
+    }
+
     /// Notes that the store of the last load-exclusive is not to go by what is in memory alone. It leaves EFLAGS alone, and once more
     /// does no harm.
     fn come_between(&mut self) {
@@ -737,9 +768,11 @@ impl<'a> Emitter<'a> {
         let place = core::ptr::from_ref(counter).expose_provenance() as u64;
         self.asm.mov_imm64(address, place);
         // ADD would change EFLAGS.
-        self.asm.mov(Width::B64, number, Mem::at(address, 0));
-        self.asm.lea(Width::B64, number, Mem::at(number, 1));
-        self.asm.store(Width::B64, Mem::at(address, 0), number);
+        self.asm.with_own_pointers(|asm| {
+            asm.mov(Width::B64, number, Mem::at(address, 0));
+            asm.lea(Width::B64, number, Mem::at(number, 1));
+            asm.store(Width::B64, Mem::at(address, 0), number);
+        });
         let fused = core::mem::replace(&mut self.fused, 0);
         self.push_row(start, word, self.flags.at(), NEVER);
         self.fused = fused;
@@ -2060,8 +2093,10 @@ impl<'a> Emitter<'a> {
         }
         // Both halves in one access, as another vCPU may be writing the entry, and that one says whether to go there. But the
         // address comes to the jump some 6 cycles sooner by a load of its own than out of a vector register.
-        self.asm.mov(Width::B64, RDX, Mem::at(RCX, 8));
-        self.asm.vector_load(entry, Mem::at(RCX, 0));
+        self.asm.with_own_pointers(|asm| {
+            asm.mov(Width::B64, RDX, Mem::at(RCX, 8));
+            asm.vector_load(entry, Mem::at(RCX, 0));
+        });
         self.asm.low_half(RCX, entry);
         self.asm.alu(Width::B64, Alu::Cmp, RCX, RAX);
         let other = self.asm.skip_if(Cc::Ne);
@@ -2145,7 +2180,9 @@ impl<'a> Emitter<'a> {
         let other = self.asm.jump_if(Cc::A);
         let table = self.asm.lea_here(RCX);
         let place = Mem::indexed(RCX, index, 2, 0);
-        self.asm.sign_extend(Width::B64, Width::B32, RAX, place);
+        self.asm.with_own_pointers(|asm| {
+            asm.sign_extend(Width::B64, Width::B32, RAX, place);
+        });
         self.asm.alu(Width::B64, Alu::Add, RAX, RCX);
         self.asm.jump_to(RAX);
         self.switches.push(Switch {

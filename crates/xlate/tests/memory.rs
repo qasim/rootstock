@@ -174,6 +174,7 @@ mod tests {
             Plan::new(every),
             Plan::for_macos(Features::default()),
             Plan::for_macos(every),
+            Plan::for_wide(every),
         ];
         let memory = Memory::new();
         let mut worst = Vec::new();

@@ -735,6 +735,8 @@ pub(crate) fn choose(
     region: &Region,
     entry: usize,
     plan: &RegisterMap,
+    // The host registers of a unit's own that it has for something else, a bit for each.
+    kept: u32,
     buffers: &mut Buffers,
 ) -> Maps {
     let steps = &region.steps[..];
@@ -760,7 +762,7 @@ pub(crate) fn choose(
     count(blocks, parts);
     for at in 0..parts.len() {
         let around = parts[parts[at].parent].homes;
-        parts[at].homes = own(&parts[at], around, &mut maps.homes, gains);
+        parts[at].homes = own(&parts[at], around, kept, &mut maps.homes, gains);
     }
     if maps.homes.len() != 1 {
         fix(&mut maps, steps, blocks, parts);
@@ -1372,7 +1374,7 @@ fn count(blocks: &Blocks, parts: &mut [Part]) {
 }
 
 /// The number of the homes for a part, from those around it.
-fn own(part: &Part, around: u16, homes: &mut Vec<Homes>, gains: &mut Vec<u64>) -> u16 {
+fn own(part: &Part, around: u16, kept: u32, homes: &mut Vec<Homes>, gains: &mut Vec<u64>) -> u16 {
     let from = &homes[usize::from(around)];
     if part.used & !(from.own | from.plan) == 0 {
         return around;
@@ -1381,7 +1383,7 @@ fn own(part: &Part, around: u16, homes: &mut Vec<Homes>, gains: &mut Vec<u64>) -
     let plan = &homes[usize::from(PLAN)];
     let mut any = false;
     for class in [!VECTORS, VECTORS] {
-        any |= exchange(part, &mut own, plan, class, gains);
+        any |= exchange(part, &mut own, plan, class, kept, gains);
     }
     if !any {
         return around;
@@ -1413,7 +1415,14 @@ impl Hosts {
 }
 
 /// Gives host registers to those of a class that gain most. False: to none.
-fn exchange(part: &Part, own: &mut Homes, plan: &Homes, class: Set, gains: &mut Vec<u64>) -> bool {
+fn exchange(
+    part: &Part,
+    own: &mut Homes,
+    plan: &Homes,
+    class: Set,
+    kept: u32,
+    gains: &mut Vec<u64>,
+) -> bool {
     let gain = |at: usize| part.uses[at].saturating_sub(part.moves[at]);
     // One that has none around the part comes in and goes out besides.
     let gain_alone = |at: usize| gain(at).saturating_sub(part.crosses[at]);
@@ -1457,7 +1466,7 @@ fn exchange(part: &Part, own: &mut Homes, plan: &Homes, class: Set, gains: &mut 
     }
     let free = |taken: u32| {
         let mut free = OWN.into_iter().filter(|_| class != VECTORS);
-        free.find(|&host| taken >> host & 1 == 0)
+        free.find(|&host| (taken | kept) >> host & 1 == 0)
     };
     let mut any = false;
     let mut full = false;
@@ -1564,7 +1573,7 @@ mod tests {
     fn a_loop_keeps_what_it_uses_in_host_registers() {
         let code = [ADD, ADD, ADD, ADD, cbnz(-3), RET];
         let plan = Plan::new(Features::default()).map;
-        let maps = choose(&reach(&code), 0, &plan, &mut Buffers::default());
+        let maps = choose(&reach(&code), 0, &plan, 0, &mut Buffers::default());
         let there = maps.fixed(1).unwrap();
         for used in [4, 5, 6] {
             assert!(maps.host(&there, used).is_some(), "x{used}");
@@ -1611,7 +1620,7 @@ mod tests {
         code.extend([CALL; 5]);
         for plan in [Plan::new, Plan::for_macos] {
             let plan = plan(Features::default()).map;
-            let maps = choose(&reach(&code), 0, &plan, &mut Buffers::default());
+            let maps = choose(&reach(&code), 0, &plan, 0, &mut Buffers::default());
             let there = maps.fixed(0).unwrap();
             // And what is made anew in each turn isn't stored for the next one either.
             for (used, what) in [(5, "counter"), (14, "sum"), (10, "index"), (11, "element")] {
@@ -1663,6 +1672,7 @@ mod tests {
             &reach(&ENTERED_AT_ITS_END),
             0,
             &plan,
+            0,
             &mut Buffers::default(),
         );
         for start in [1, 4] {
@@ -1693,7 +1703,7 @@ mod tests {
             RET,
         ];
         let plan = Plan::new(Features::default()).map;
-        let maps = choose(&reach(&CODE), 0, &plan, &mut Buffers::default());
+        let maps = choose(&reach(&CODE), 0, &plan, 0, &mut Buffers::default());
         let there = maps.fixed(1).unwrap();
         assert_eq!(there.own >> 4 & 0b11, 0b11, "both are in hand");
         assert_eq!(there.changed >> 4 & 0b11, 0b01);
@@ -1723,7 +1733,7 @@ mod tests {
             [(0, 49, 0), (0, 16, 0), (16, 32, 0), (32, 48, 0)]
         );
         let plan = Plan::new(Features::default()).map;
-        let maps = choose(&reach(&code), 0, &plan, &mut Buffers::default());
+        let maps = choose(&reach(&code), 0, &plan, 0, &mut Buffers::default());
         for (from, registers) in [(0, [4, 5, 6]), (16, [9, 10, 11]), (32, [4, 5, 6])] {
             for register in registers {
                 assert!(

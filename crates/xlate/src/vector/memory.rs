@@ -31,8 +31,8 @@ impl Emitter<'_> {
                 self.write_back(place);
             }
             Inst::VLoadLit { size, vt, off } => {
-                self.guest_address(RCX, i64::from(self.word()) * 4 + i64::from(off));
-                self.load_whole(size, vt, Mem::at(RCX, 0));
+                let at = self.literal(off);
+                self.load_whole(size, vt, at);
             }
             Inst::VStore { size, vt, addr } => {
                 let place = self.place(addr);
