@@ -147,7 +147,7 @@ impl Full {
                 Err(error) => panic!("{error:?}"),
             };
             let since = Instant::now();
-            let moment = cache.make_room(&key, missing, call.tries);
+            let moment = cache.make_room(&key, missing, call.tries, &mut || false);
             call.longest = call.longest.max(since.elapsed());
             call.tries += 1;
             call.for_code += u32::from(missing > 0);
@@ -224,7 +224,7 @@ fn room_is_made_for_several_units_while_somebody_waits_for_some_and_else_for_one
     // The one before may have left enough.
     let went = |n: u64| {
         let before = cache.inner.lock().swept[0];
-        let free = cache.make_room(&page(1 << 20 | n), LEN, 0);
+        let free = cache.make_room(&page(1 << 20 | n), LEN, 0, &mut || false);
         (cache.inner.lock().swept[0].abs_diff(before), free)
     };
     let (alone, free) = went(0);
@@ -235,6 +235,32 @@ fn room_is_made_for_several_units_while_somebody_waits_for_some_and_else_for_one
     assert!(beside >= 32 << 10);
 }
 
+/// With 4 GiB a 64th is thousands of pages, and the vCPU takes no interrupt before it is done.
+#[test]
+fn a_vcpu_that_is_called_makes_room_a_few_pages_at_a_time_and_gets_all_of_it() {
+    /// The tries for which an eighth of this small room goes, more than a few pages.
+    const EIGHTH: u32 = 3;
+    let full = Full::new();
+    let cache = &full.b.cache;
+    let pages = || cache.tally().pages;
+    let went = |is_called: bool| {
+        let before = pages();
+        cache.make_room(&page(1 << 20), 0, EIGHTH, &mut || is_called);
+        before - pages()
+    };
+    let parts: Vec<_> = std::iter::repeat_with(|| went(true))
+        .take_while(|&went| went > 0)
+        .collect();
+    std::println!(
+        "{} pages in {} parts",
+        parts.iter().sum::<u64>(),
+        parts.len()
+    );
+    assert!(parts.len() > 2, "one part has all of it");
+    assert!(parts.iter().all(|&went| went <= PAGES_AT_LEAST as u64));
+    assert_eq!(went(false), 0, "there was enough");
+}
+
 /// As a program begins on several vCPUs, whose first page has a long unit.
 #[test]
 fn for_one_long_unit_one_piece_is_cleared_however_many_ask() {
@@ -243,7 +269,7 @@ fn for_one_long_unit_one_piece_is_cleared_however_many_ask() {
     let cache = &full.b.cache;
     while full.large(0, LEN as usize).for_code == 0 {}
     let key = page(1 << 20);
-    let ask = || (cache.make_room(&key, LEN, 0), full.gone());
+    let ask = || (cache.make_room(&key, LEN, 0, &mut || false), full.gone());
     let first = ask();
     assert!(!cache.passed(first.0));
     assert!((0..5).all(|_| ask() == first));
@@ -272,7 +298,7 @@ fn what_went_for_a_large_unit_is_freed_with_few_takes_of_the_lock() {
         }
     };
     let before = full.gone();
-    let moment = cache.make_room(&key, missing, 0);
+    let moment = cache.make_room(&key, missing, 0, &mut || false);
     let went = full.gone() - before;
     while !cache.passed(moment) {
         cache.quiet(0);
@@ -380,7 +406,7 @@ fn room_is_there_for_whoever_made_it_however_late_it_comes() {
                         break (its, len);
                     }
                 };
-                let moment = cache.make_room(&its, len, 0);
+                let moment = cache.make_room(&its, len, 0, &mut || false);
                 while !cache.passed(moment) {
                     cache.quiet(cpu);
                     std::thread::yield_now();
@@ -422,7 +448,7 @@ fn room_that_nobody_comes_for_is_there_for_others() {
     for turn in 0..100 {
         // More than there is, each for a page that never gets a unit.
         for page in 1..=20 {
-            b.cache.make_room(&key(page, B), LEN, 0);
+            b.cache.make_room(&key(page, B), LEN, 0, &mut || false);
             b.cache.quiet(0);
         }
         for (page, len) in [(21, LEN), (22, 2 * LEN), (23, 64), (24, 3 * LEN)] {
@@ -432,7 +458,7 @@ fn room_that_nobody_comes_for_is_there_for_others() {
                 let PlaceError::Full(len) = error else {
                     panic!("{error:?}");
                 };
-                b.cache.make_room(&its, len, tries);
+                b.cache.make_room(&its, len, tries, &mut || false);
                 b.cache.quiet(0);
                 tries += 1;
             }
@@ -453,7 +479,7 @@ fn what_others_free_meanwhile_is_not_thrown_out_once_more() {
                 cache.free();
             }
         });
-        cache.make_room(&key(0, A), 0, 0);
+        cache.make_room(&key(0, A), 0, 0, &mut || false);
         done.store(true, Ordering::Relaxed);
     });
     let (went, all) = (full.gone() - before, cache.tally().units);
@@ -468,7 +494,7 @@ fn units_of_a_page_that_go_at_once_leave_one_list_of_its_entries() {
     type Act = fn(&Cache);
     let cases: [(&str, Act); 4] = [
         ("room", |c| {
-            c.make_room(&key(0, A), 64 << 10, 0);
+            c.make_room(&key(0, A), 64 << 10, 0, &mut || false);
         }),
         ("other words", |c| {
             let mut words = WORDS;

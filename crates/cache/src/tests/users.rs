@@ -54,7 +54,7 @@ fn have(b: &Bench, page: Key) -> Option<u32> {
             Err(PlaceError::Full(missing)) => missing,
             Err(error) => panic!("{error:?}"),
         };
-        let moment = cache.make_room(&page, missing, tries);
+        let moment = cache.make_room(&page, missing, tries, &mut || false);
         tries += 1;
         for turn in 0.. {
             cache.quiet(0);

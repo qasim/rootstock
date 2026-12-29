@@ -44,6 +44,7 @@ const NOT_YET: &[&str] = &[
     "cache/lib.rs MOST_STARTS",
     // How much goes at once for room, and from when on. What comes back of it is in the cache's tally, but not what another share would cost.
     "cache/lib.rs BITE",
+    "cache/lib.rs PAGES_AT_LEAST",
     "cache/lib.rs STRETCHES",
     "cache/stretch.rs LOOKED",
     "cache/stretch.rs TAKEN",
@@ -271,6 +272,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "cache/store/kept.rs OLD",
             "cache/store/kept.rs SAVED",
             "runtime/lib.rs TRIES",
+            "runtime/lib.rs STOPS",
         ],
     ),
     (

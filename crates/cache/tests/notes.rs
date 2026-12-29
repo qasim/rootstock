@@ -161,7 +161,7 @@ mod tests {
                         Err(PlaceError::Later) => {}
                         Err(PlaceError::Full(len)) => {
                             rooms += 1;
-                            cache.make_room(&key, len, tries);
+                            cache.make_room(&key, len, tries, &mut || false);
                             tries += 1;
                             cache.quiet(0);
                         }

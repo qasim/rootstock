@@ -576,13 +576,35 @@ fn ahead() {
         times[times.len() - 1]
     );
     // What whoever finds no room does by itself, before it goes on.
+    b.cache.free();
     let before = b.cache.tally().pages;
     let start = Instant::now();
-    b.cache.make_room(&key(0), 0, 0);
+    b.cache.make_room(&key(KERNEL_PAGES), 0, 0, &mut || false);
     println!(
         "a 64th of the room at once: {} pages in {:.1} ms",
         before - b.cache.tally().pages,
         start.elapsed().as_secs_f64() * 1e3
+    );
+    b.cache.quiet(0);
+    b.cache.free();
+    // The same for one that is called all the time.
+    let mut parts = Vec::new();
+    loop {
+        let before = b.cache.tally().pages;
+        let start = Instant::now();
+        b.cache.make_room(&key(KERNEL_PAGES), 0, 0, &mut || true);
+        let took = start.elapsed().as_secs_f64() * 1e6;
+        parts.push(took);
+        if b.cache.tally().pages == before {
+            break;
+        }
+    }
+    parts.sort_by(f64::total_cmp);
+    println!(
+        "the same if the vCPU is called: {} parts of {:.0} us in the middle and {:.0} at most",
+        parts.len(),
+        parts[parts.len() / 2],
+        parts[parts.len() - 1]
     );
 }
 
@@ -2225,7 +2247,7 @@ impl Bench {
                 Err(PlaceError::Overtaken | PlaceError::Later) => {}
                 Err(PlaceError::Full(len)) => {
                     stats.full += 1;
-                    let moment = self.cache.make_room(&key, len, tries);
+                    let moment = self.cache.make_room(&key, len, tries, &mut || false);
                     tries += 1;
                     while !self.cache.passed(moment) {
                         asked.store(true, Ordering::Relaxed);

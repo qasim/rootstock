@@ -270,7 +270,7 @@ mod tests {
         b.cache.quiet(0);
         assert!(b.cache.passed(moment));
         let there = (3..200).any(|frame| {
-            let _: Moment = b.cache.make_room(&key(2, 0x8000), 0, 0);
+            let _: Moment = b.cache.make_room(&key(2, 0x8000), 0, 0, &mut || false);
             b.cache.quiet(0);
             b.place(key(frame, frame << 14), 4, 1) == host
         });

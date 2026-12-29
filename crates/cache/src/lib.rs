@@ -941,6 +941,8 @@ const GONE_NOTES: usize = 128;
 const BITE: u32 = 6;
 /// The same for somebody to whom smaller ones were of no use.
 const LARGEST_BITE: u32 = 3;
+/// So many pages go at least each time that somebody makes room, though its vCPU is called meanwhile: some 0.1 ms, for more than a unit takes.
+const PAGES_AT_LEAST: usize = 16;
 
 /// So many times room in one piece is made for the same unit, as others may have taken from it, before the oldest pages go.
 const STRETCHES: u32 = 8;
@@ -2230,12 +2232,21 @@ impl Cache {
     ///
     /// For `len` bytes of code in one piece, if that many were [missing](PlaceError::Full), it is only what lies in the way, for the first
     /// tries, and what gets free there is held for a unit of this page and length.
-    pub fn make_room(&self, key: &Key, len: u32, tries: u32) -> Moment {
+    ///
+    /// With gigabytes of room a 64th is thousands of pages, and some milliseconds. So if `is_called` says that something else waits for
+    /// the vCPU, less goes, and it is to call this again behind that: what went counts. It is asked after each page, with no lock held.
+    pub fn make_room(
+        &self,
+        key: &Key,
+        len: u32,
+        tries: u32,
+        is_called: &mut dyn FnMut() -> bool,
+    ) -> Moment {
         let bite = BITE.saturating_sub(tries).max(LARGEST_BITE);
         let bite = |of: usize| (of >> bite).max(1);
         let mut inner = self.inner.lock();
         if len > 0 && tries < STRETCHES {
-            match self.make_stretch(inner, key, len) {
+            match self.make_stretch(inner, key, len, is_called) {
                 Ok(moment) => return moment,
                 Err(guard) => inner = guard,
             }
@@ -2245,20 +2256,21 @@ impl Cache {
             let enough = inner.pages.len().saturating_sub(bite(inner.pages.len()));
             let lacks = |inner: &Inner, _| inner.pages.len() > enough;
             // The kernel has them too, and may have all.
-            return self.drop_oldest(inner, 0..2, Why::Notes, lacks);
+            return self.drop_oldest(inner, 0..2, Why::Notes, lacks, is_called);
         }
         // Which of the two ran out. Notes are those of both levels. Others may free meanwhile what goes here, so it is not what waits for
         // that which says whether it is enough.
         let most = inner.most_notes - bite(inner.most_notes);
         let is_much = |inner: &Inner| inner.noted() - inner.waiting() > most;
         if is_much(&inner) {
-            return self.drop_oldest(inner, 0..2, Why::Notes, |inner, _| is_much(inner));
+            let lacks = |inner: &Inner, _| is_much(inner);
+            return self.drop_oldest(inner, 0..2, Why::Notes, lacks, is_called);
         }
         let level = level(key.ctx);
         let enough = bite(inner.code[level].area.len() as usize) as u64;
         let waits = u64::from(inner.unfreed[level]);
         let lacks = |_: &Inner, went| waits + went < enough;
-        self.drop_oldest(inner, level..level + 1, Why::Code, lacks)
+        self.drop_oldest(inner, level..level + 1, Why::Code, lacks, is_called)
     }
 
     /// A vCPU that was to go on has done something first, since [then](regret::locks::clock).
@@ -2349,11 +2361,11 @@ impl Cache {
     }
 
     /// The same for the host: gives back a 64th of the bytes that notes may take, though there may be room for
-    /// more of them. [`Cache::free`] frees them after that moment.
-    pub fn give_back(&self) -> Moment {
+    /// more of them. [`Cache::free`] frees them after that moment. As in [`Cache::make_room`], less goes if the vCPU is called.
+    pub fn give_back(&self, is_called: &mut dyn FnMut() -> bool) -> Moment {
         let inner = self.inner.lock();
         let much = (inner.most_notes >> BITE).max(1);
-        self.drop_noted(inner, much)
+        self.drop_noted(inner, much, is_called)
     }
 
     /// Frees all that was dropped and that no vCPU can be in any more. Else it goes by and by, as units are placed.
@@ -2364,8 +2376,14 @@ impl Cache {
         }
     }
 
-    fn drop_noted(&self, inner: Guard<'_, Inner>, enough: usize) -> Moment {
-        self.drop_oldest(inner, 0..2, Why::Notes, |inner, _| inner.waiting() < enough)
+    fn drop_noted(
+        &self,
+        inner: Guard<'_, Inner>,
+        enough: usize,
+        is_called: &mut dyn FnMut() -> bool,
+    ) -> Moment {
+        let lacks = |inner: &Inner, _| inner.waiting() < enough;
+        self.drop_oldest(inner, 0..2, Why::Notes, lacks, is_called)
     }
 
     /// Has a few pages sleep that have been awake for longest, if there is little room left. Who still uses one wakes it, and then it
@@ -2389,19 +2407,22 @@ impl Cache {
         levels: core::ops::Range<usize>,
         why: Why,
         lacks: impl Fn(&Inner, u64) -> bool,
+        is_called: &mut dyn FnMut() -> bool,
     ) -> Moment {
-        self.all_free(&self.cut_oldest(inner, levels, why, lacks))
+        let (inner, _) = self.cut_oldest(inner, levels, why, lacks, is_called);
+        self.all_free(&inner)
     }
 
     /// Drops the pages of these levels that [`Inner::oldest`] names, while `lacks` says that it isn't enough, given the bytes of code that
-    /// went.
+    /// went, or until the vCPU is called. Whether it was, before there was enough.
     fn cut_oldest<'a>(
         &self,
         mut inner: Guard<'a, Inner>,
         levels: core::ops::Range<usize>,
         why: Why,
         lacks: impl Fn(&Inner, u64) -> bool,
-    ) -> Guard<'a, Inner> {
+        is_called: &mut dyn FnMut() -> bool,
+    ) -> (Guard<'a, Inner>, bool) {
         // When somebody asked for a page last doesn't tell: one that is run all the time is asked for once. So those that a vCPU has the
         // mark of go last.
         let is_run = |number| {
@@ -2409,7 +2430,8 @@ impl Cache {
             runs.is_some_and(|runs| !runs.is_unused(number, &self.moments))
         };
         let (mut passed_by, mut went) = (0, 0);
-        while lacks(&inner, went) {
+        let (mut pages, mut stops) = (0, false);
+        while !stops && lacks(&inner, went) {
             let awake: usize = inner.by_age[0][levels.clone()]
                 .iter()
                 .map(BTreeMap::len)
@@ -2427,16 +2449,18 @@ impl Cache {
                     self.cut(&mut inner, key, None, why);
                     let level = level(key.ctx);
                     went += u64::from(inner.unfreed[level] - before[level]);
+                    pages += 1;
                 }
                 None if has_more => passed_by += LOOKS,
                 None => break,
             }
-            inner = inner.give_way();
+            (inner, stops) = inner.give_way_and(|| pages >= PAGES_AT_LEAST && is_called());
         }
         if matches!(why, Why::Code) {
             inner.note_go(0, went);
         }
-        inner
+        let is_short = stops && lacks(&inner, went);
+        (inner, is_short)
     }
 
     /// When all that was dropped is free.

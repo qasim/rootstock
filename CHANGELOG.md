@@ -8,6 +8,11 @@ QEMU, must have the same one.
 
 ## Unreleased
 
+### Fixed
+
+- Once the room for translated code was full, as it is after some minutes with many programs or an iOS simulator, one virtual processor at a time heard nothing for 5 to
+  19 ms while it made room for more. Now it stops for whatever calls it.
+
 ## 0.1.0-beta.4 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.3. A machine that was suspended under that one can go on with this one: tried once, with macOS 27.3 on an Intel CPU. But
