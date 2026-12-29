@@ -231,7 +231,8 @@ impl Emitter<'_> {
                 rm,
                 ra,
             } => {
-                for (to, from) in [(RAX, rn), (RCX, rm)] {
+                let wait = self.flags_wait();
+                for (to, from) in [(if wait { RDX } else { RAX }, rn), (RCX, rm)] {
                     let from = self.operand(from, to);
                     if signed {
                         self.asm.sign_extend(Width::B64, Width::B32, to, from);
@@ -239,10 +240,17 @@ impl Emitter<'_> {
                         self.asm.mov(Width::B32, to, from);
                     }
                 }
-                self.asm.imul(Width::B64, RAX, RCX);
+                if wait {
+                    self.asm.mulx(RCX, RAX, RCX);
+                } else {
+                    self.asm.imul(Width::B64, RAX, RCX);
+                }
                 self.accumulate(Width::B64, sub, rd, ra);
             }
             Inst::MulHigh { signed, rd, rn, rm } => {
+                if self.whole_product([rn, rm], rd, Some(signed)) {
+                    return Ok(());
+                }
                 if signed {
                     self.copy(Width::B64, RAX, rn);
                     let m = self.operand(rm, RCX);
@@ -983,10 +991,23 @@ impl Emitter<'_> {
             self.asm.mov(w, to, m);
             return self.write(rd, to);
         }
-        let high = self.read(rn, RCX);
-        self.copy(w, RAX, rm);
-        self.asm.shift_pair(w, RAX, high, lsb);
-        self.write(rd, RAX);
+        // SHRD does it at once, but on Intel's small cores that of 64 bits is a program.
+        let left = if w == Width::B64 { 64 } else { 32 } - lsb;
+        if self.flags_wait() {
+            // Long products shift so between their additions with carry.
+            let n = self.operand(rn, RAX);
+            self.shift(w, Shift::Shl, RAX, n, left);
+            let m = self.operand(rm, RDX);
+            self.shift(w, Shift::Shr, RDX, m, lsb);
+            self.asm.lea(w, to, Mem::indexed(RAX, RDX, 0, 0));
+        } else {
+            self.copy(w, RCX, rn);
+            self.copy_to(w, to, rm);
+            self.asm.shift(w, Shift::Shl, RCX, left);
+            self.asm.shift(w, Shift::Shr, to, lsb);
+            self.asm.alu(w, Alu::Or, to, RCX);
+        }
+        self.write(rd, to);
     }
 
     fn shift_by_register(&mut self, w: Width, op: ArmShift, rd: Reg, rn: Reg, rm: Reg) {
@@ -1010,7 +1031,70 @@ impl Emitter<'_> {
 
     // ------------------------------------------------------------------ multiplication and division
 
+    /// MUL and UMULH or SMULH of the same two registers, behind each other in either order: the CPU's instruction for the upper half gives
+    /// the lower one too. This one writes `rd`; `high`: it is for the upper half, and signed or not. False, and nothing is done, if the
+    /// other one doesn't follow.
+    fn whole_product(&mut self, factors: [Reg; 2], rd: Reg, high: Option<bool>) -> bool {
+        let same = |n: Reg, m: Reg| factors == [n, m] || factors == [m, n];
+        let (signed, upper, lower) = match (high, self.next()) {
+            (
+                None,
+                Some(Inst::MulHigh {
+                    signed,
+                    rd: other,
+                    rn,
+                    rm,
+                }),
+            ) if same(rn, rm) => (signed, other, rd),
+            (
+                Some(signed),
+                Some(Inst::MulAdd {
+                    sf: true,
+                    sub: false,
+                    rd: other,
+                    rn,
+                    rm,
+                    ra: Reg::ZR,
+                }),
+            ) if same(rn, rm) => (signed, rd, other),
+            _ => return false,
+        };
+        if factors.contains(&rd) && rd != Reg::ZR || upper == lower {
+            return false;
+        }
+        self.fuse();
+        let [n, m] = factors;
+        if signed {
+            self.copy(Width::B64, RAX, n);
+            let m = self.operand(m, RCX);
+            self.asm.wide(Width::B64, Wide::Imul, m);
+            self.write(lower, RAX);
+            self.write(upper, RDX);
+        } else {
+            self.copy(Width::B64, RDX, n);
+            let m = self.operand(m, RCX);
+            let (high, low) = (self.dest(upper, RAX), self.dest(lower, RCX));
+            self.asm.mulx(high, low, m);
+            self.write(upper, high);
+            self.write(lower, low);
+        }
+        true
+    }
+
     fn multiply_add(&mut self, w: Width, sub: bool, rd: Reg, rn: Reg, rm: Reg, ra: Reg) {
+        if w == Width::B64 && !sub && ra == Reg::ZR && self.whole_product([rn, rm], rd, None) {
+            return;
+        }
+        if self.flags_wait() {
+            // Long sums have products between their additions with carry.
+            self.copy(w, RDX, rn);
+            let m = self.operand(rm, RCX);
+            self.asm.mulx(RCX, RAX, m);
+            if w == Width::B32 {
+                self.asm.mov(w, RAX, RAX);
+            }
+            return self.accumulate(w, sub, rd, ra);
+        }
         if ra == Reg::ZR && !sub {
             let to = self.dest(rd, RAX);
             let m = self.operand(rm, RCX);
@@ -1031,6 +1115,17 @@ impl Emitter<'_> {
 
     /// `rd = ra + rax`, or `ra - rax`.
     fn accumulate(&mut self, w: Width, sub: bool, rd: Reg, ra: Reg) {
+        if sub && self.flags_wait() {
+            // ra - rax = ra + !rax + 1
+            self.asm.not(w, RAX);
+            let to = self.dest(rd, RAX);
+            let sum = match ra {
+                Reg::ZR => Mem::at(RAX, 1),
+                _ => Mem::indexed(RAX, self.read(ra, RCX), 0, 1),
+            };
+            self.asm.lea(w, to, sum);
+            return self.write(rd, to);
+        }
         if ra == Reg::ZR {
             if sub {
                 self.asm.neg(w, RAX);

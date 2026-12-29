@@ -16,6 +16,8 @@ QEMU, must have the same one.
 
 ### Faster
 
+- Cryptography with large numbers, as RSA and elliptic curves have them. In Debian on an AMD EPYC 9V74, OpenSSL signs
+  with RSA of 2,048 bits 650 times a second, where it did 496 times, and with P-256 32,800 times, where it did 25,600.
 - Loops of a few instructions, such as those that clear or copy memory, went at half speed where their code happened to lie in two of the CPU's cache lines.
   They no longer do.
 - The first start after an update no longer has the host read up to 4 GiB of the translation file ahead that the version before had written and the new

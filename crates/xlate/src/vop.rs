@@ -139,7 +139,6 @@ table! { MAP_0F, 1:
     VPCMPEQB      P66 0x74 W0 NO,
     VPCMPEQW      P66 0x75 W0 NO,
     VPCMPEQD      P66 0x76 W0 NO,
-    VHADDPS       PF2 0x7c W0 NO,
     VMOVD_STORE   P66 0x7e W0 E0,
     VMOVQ         PF3 0x7e W0 E1,
     VMOVDQA_STORE P66 0x7f W0 E1,
@@ -201,7 +200,6 @@ table! { MAP_0F, 1:
 // broadcasts and of `VPMOV..` say what is read from the lowest elements.
 table! { MAP_0F38, 2:
     VPSHUFB         P66 0x00 W0 E0,
-    VPHADDD         P66 0x02 W0 NO,
     VPMADDUBSW      P66 0x04 W0 E0,
     VPSIGNB         P66 0x08 W0 NO,
     VPMULHRSW       P66 0x0b W0 E0,

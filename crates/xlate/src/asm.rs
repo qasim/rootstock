@@ -1063,14 +1063,6 @@ impl Asm {
         self.wrote(register);
     }
 
-    /// `to` shifted right by `by`, filled from the low bits of `high`.
-    pub(crate) fn shift_pair(&mut self, width: Width, to: Gpr, high: Gpr, by: u8) {
-        self.plain(width, &[ESCAPE, 0xac], high.0, to.into());
-        self.byte(by);
-        self.lose_flags();
-        self.wrote(to);
-    }
-
     /// Leaves EFLAGS alone.
     pub(crate) fn not(&mut self, width: Width, to: impl Into<Rm>) {
         let to = to.into();

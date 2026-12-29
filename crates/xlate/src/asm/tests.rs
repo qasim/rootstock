@@ -313,12 +313,6 @@ fn arithmetic(l: &mut Listing) {
             }
             l.add(format!("neg {here}"), |a| a.neg(width, register));
         }
-        for width in GENERAL {
-            let (here, high) = (name(width, register), name(width, R8));
-            l.add(format!("shrd {here},{high},0x9"), |a| {
-                a.shift_pair(width, register, R8, 9);
-            });
-        }
         for (on, text) in CONDITIONS {
             l.add(format!("set{text} {}", name(Width::B8, register)), |a| {
                 a.set(on, register);
@@ -679,18 +673,22 @@ fn a_disassembler_reads_the_rarer_forms() {
     );
 }
 
+type Part = (&'static str, fn(&mut Listing));
+
+const PARTS: [Part; 4] = [
+    ("moves", moves),
+    ("arithmetic", arithmetic),
+    ("control", atomics_and_control),
+    ("vectors", vectors),
+];
+
 /// For every register and every shape of an address.
 #[test]
 fn a_disassembler_reads_what_was_meant() {
     if !OBJDUMP {
         return;
     }
-    for (part, emit) in [
-        ("moves", moves as fn(&mut Listing)),
-        ("arithmetic", arithmetic),
-        ("control", atomics_and_control),
-        ("vectors", vectors),
-    ] {
+    for (part, emit) in PARTS {
         let mut listing = Listing {
             asm: Asm::new(SCRATCH, Vec::new(), &mut Buffers::default()),
             expected: Vec::new(),
@@ -702,6 +700,40 @@ fn a_disassembler_reads_what_was_meant() {
         }
         assert_eq!(read.next(), None, "{part}");
         assert!(listing.expected.len() > 100, "{part}");
+    }
+}
+
+/// These look like one operation, and are a program in the microcode of Intel's small cores, which does nothing else meanwhile. Each has
+/// another way that is as quick on every other CPU. Read first at uops.info; the cycles for one, beside others of the same, and those of the
+/// other way are our own measurement on a small core of an i9-13900H.
+const PROGRAMS: [(&str, &str); 4] = [
+    ("shrd", "SHRD_TIMES: SHR, SHL and OR"),
+    ("shld", "as SHRD"),
+    ("vphaddd", "HADDD_TIMES: two VSHUFPS and VPADDD"),
+    ("vhaddps", "HADDPS_TIMES: two VSHUFPS and VADDPS"),
+];
+
+#[test]
+fn no_emitter_has_what_is_a_program_in_a_small_core() {
+    let mut names = Vec::new();
+    for (_, emit) in PARTS {
+        let mut listing = Listing {
+            asm: Asm::new(SCRATCH, Vec::new(), &mut Buffers::default()),
+            expected: Vec::new(),
+        };
+        emit(&mut listing);
+        names.extend(listing.expected.into_iter().map(|(_, text)| text));
+    }
+    let tables = [MAP_0F, MAP_0F38, MAP_0F3A, WIDE, EVEX];
+    names.extend(
+        tables
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.to_lowercase()),
+    );
+    for (program, instead) in PROGRAMS {
+        let found = names.iter().find(|name| name.starts_with(program));
+        assert_eq!(found, None, "{instead}");
     }
 }
 

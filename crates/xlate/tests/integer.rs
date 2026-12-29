@@ -555,6 +555,82 @@ fn whatever_the_registers_an_instruction_does_what_the_model_does() {
     }
 }
 
+/// The forms of products and of EXTR, by the names in `FORMS`.
+fn products(random: &mut Random, high: bool) -> u32 {
+    const MUL: u32 = 0x9b00_7c00;
+    const UMULH: u32 = 0x9bc0_7c00;
+    const SMULH: u32 = 0x9b40_7c00;
+    const ANY: [u32; 8] = [
+        MUL,
+        0x9b00_0000,
+        0x9b00_8000,
+        0x1b00_0000,
+        0x1b00_8000,
+        0x9b20_0000,
+        0x9ba0_8000,
+        0x93c0_0000,
+    ];
+    if high {
+        return [MUL, UMULH, SMULH][random.below(3) as usize];
+    }
+    let word = ANY[random.below(8) as usize];
+    let third = match word {
+        MUL => 0,
+        0x93c0_0000 => random.below(64) as u32,
+        _ => register(random),
+    };
+    word | third << 10
+}
+
+/// As in long products and sums, where the carry has to come over what lies in between.
+#[test]
+fn a_product_or_a_field_between_two_sums_leaves_the_carry() {
+    const ADDS: u32 = 0xab00_0000;
+    const ADCS: u32 = 0xba00_0000;
+    let mut both = Both::new().unwrap();
+    let mut random = Random(7);
+    for _ in 0..20_000 {
+        let mut three = |word: u32| {
+            let [d, n, m] = [(); 3].map(|()| register(&mut random));
+            word | d | n << 5 | m << 16
+        };
+        let (first, last) = (three(ADDS), three(ADCS));
+        let between = [(); 2].map(|()| {
+            let word = products(&mut random, false);
+            let [d, n, m] = [(); 3].map(|()| register(&mut random));
+            word | d | n << 5 | m << 16
+        });
+        let words = [first, between[0], between[1], last];
+        let from = start(&mut random);
+        let mut to = from;
+        assert!(
+            words.iter().all(|&word| to.step(&decode(word))),
+            "{words:x?}"
+        );
+        both.check(&words, &from, &to);
+    }
+}
+
+#[test]
+fn both_halves_of_a_product_are_those_that_each_instruction_gives() {
+    let mut both = Both::new().unwrap();
+    let mut random = Random(11);
+    for _ in 0..20_000 {
+        let [n, m] = [(); 2].map(|()| register(&mut random));
+        let words = [(); 2].map(|()| {
+            let (n, m) = if random.below(4) == 0 { (m, n) } else { (n, m) };
+            products(&mut random, true) | register(&mut random) | n << 5 | m << 16
+        });
+        let from = start(&mut random);
+        let mut to = from;
+        assert!(
+            words.iter().all(|&word| to.step(&decode(word))),
+            "{words:x?}"
+        );
+        both.check(&words, &from, &to);
+    }
+}
+
 #[test]
 fn a_constant_made_in_parts_is_what_the_model_makes() {
     // A MOV of a mask, a MOVZ or a MOVN; then one that changes a part.

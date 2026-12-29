@@ -481,6 +481,14 @@ impl Emitter<'_> {
         self.asm.vector(blend.masked(Off::Stays), to, a, b);
     }
 
+    /// The first of each two elements of 32 bits from `a` and then from `b` in `to`, and the second in `a`: what VPHADDD and VHADDPS add,
+    /// which are microcode on Intel's small cores and no quicker elsewhere. `wide`: so in each half of 256 bits.
+    pub(crate) fn each_second_of(&mut self, wide: bool, to: Xmm, a: Xmm, b: Xmm) {
+        let shuffle = VSHUFPS.wide_if(wide);
+        self.asm.vector_imm(shuffle, to, a, b, 0b10_00_10_00);
+        self.asm.vector_imm(shuffle, a, a, b, 0b11_01_11_01);
+    }
+
     /// `to = from ^ value`.
     pub(crate) fn vector_flip(&mut self, to: Xmm, from: Vm, value: u128) {
         let value = self.asm.constant(value);
