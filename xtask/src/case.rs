@@ -10,11 +10,13 @@ use crate::vm::{GUEST_TARGET, TARGET, succeeded};
 /// with a translation file that an earlier start has filled; `--forgotten` for the same beside turns in which the host has to read that
 /// from the disk again 20 times a second, as one with little memory does; `--rest` to start each case on an empty one, with some seconds of rest in it
 /// and without, and then on what each left there; `--own` to start each with a vCPU of the monitor's own for work that can wait, and without; `--rounds N` to compare the others' times with the first `--before` one's round by round,
-/// which holds on a host with other work too; `--x86` for an x86-64 kernel that does the same beside them; `--before FILE` for another monitor to take turns with this tree's, as often as wanted; and the
+/// which holds on a host with other work too; `--wide` for wide machines, whose kernels have
+/// 48 bits of address, as well as any of these; `--x86` for an x86-64 kernel that does the same beside them; `--before FILE` for another monitor to take turns with this tree's, as often as wanted; and the
 /// names of cases, or none for all.
 pub(crate) fn run(root: &Path, arguments: &[&str]) -> ExitCode {
     let (mut counts, mut small, mut code, mut x86) = (false, false, false, false);
     let (mut stored, mut rest, mut own, mut forgotten) = (false, false, false, false);
+    let mut wide = false;
     let (mut others, mut names) = (Vec::new(), Vec::new());
     let mut rounds = None;
     let mut arguments = arguments.iter();
@@ -28,6 +30,7 @@ pub(crate) fn run(root: &Path, arguments: &[&str]) -> ExitCode {
             "--rest" => rest = true,
             "--own" => own = true,
             "--x86" => x86 = true,
+            "--wide" => wide = true,
             "--rounds" => rounds = arguments.next(),
             "--before" => others.extend(arguments.next().copied()),
             name => names.push(name),
@@ -52,6 +55,11 @@ pub(crate) fn run(root: &Path, arguments: &[&str]) -> ExitCode {
     } else {
         "--features="
     };
+    let of_programs = if wide {
+        "--features=wide"
+    } else {
+        "--features="
+    };
     let for_monitor = format!("--target={TARGET}");
     let for_guest = format!("--target={GUEST_TARGET}");
     if !build(
@@ -64,7 +72,7 @@ pub(crate) fn run(root: &Path, arguments: &[&str]) -> ExitCode {
         ],
     ) || !build(
         "building the ARM programs",
-        &["--release", "--package=bare", &for_guest],
+        &["--release", "--package=bare", of_programs, &for_guest],
     ) || !build(
         "building what starts them",
         &["--release", "--package=run-vm", "--example=case"],
@@ -84,6 +92,9 @@ pub(crate) fn run(root: &Path, arguments: &[&str]) -> ExitCode {
     }
     let file = |parts: [&str; 3]| -> PathBuf { target.join(parts.iter().collect::<PathBuf>()) };
     let mut cases = Command::new(file(["release", "examples", "case"]));
+    if wide {
+        cases.arg("--wide");
+    }
     cases.arg(file([GUEST_TARGET, "release", "bare"]));
     if counts {
         cases.arg("--counts");

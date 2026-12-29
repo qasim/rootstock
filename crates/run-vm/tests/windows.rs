@@ -29,7 +29,7 @@ mod tests {
             machine.firmware = (1 << 20, vec![0; 1 << 16]);
             let outcome = machine.run().unwrap();
             println!("{}: {:?}", program.name, outcome.took);
-            if let Some(why) = judge(program, &outcome) {
+            if let Some(why) = judge(program, &outcome, false) {
                 println!("{} FAILED:\n{why}", program.name);
                 failed.push(program.name);
             }

@@ -69,6 +69,7 @@ cargo xtask case opening --code               # what the CPU counted in ARM's co
 cargo xtask case far --small-pages            # by turns with a host that has only pages of 4 KiB for the ARM memory
 cargo xtask case apps --file                  # by turns with a translation file that an earlier start has filled
 cargo xtask case ways --rest                  # with an empty translation file, and with what that left there, once after some seconds with nothing to do
+cargo xtask case copies --wide                # with 48 bits of address in the kernel's half, in a wide machine; before any of the above
 cargo xtask case wake --x86                   # beside what an x86-64 kernel pays for the same in an ordinary virtual machine
 ```
 
@@ -115,6 +116,7 @@ for it, and for how long how many were at work at once; and then all that the mo
 | `branches` | A conditional branch whose target wants a register that only the other way has used, taken and not taken |
 | `busy` | Loops with calls on four vCPUs that never rest, others in every second: what the monitor gets done beside them, and what it costs them. `--own` runs it with a vCPU of the monitor's own and without, which is the same unless second versions are on: the monitor asks for none otherwise |
 | `calls` | A program calls its kernel by `svc`, again and again |
+| `copies` | A program calls its kernel by `svc`, which copies nothing, 16 bytes each way, or 4 KiB from the program or to it, by `LDTR` and `STTR` |
 | `exits` | EL1 reads a register that the machine answers, and calls the firmware, each again and again from one place: ways out of the code and back |
 | `timer` | The deadline of the virtual timer put off, set earlier, and let come |
 | `wake` | A vCPU sleeps for 20 us to 5 ms until another one sends it an interrupt |

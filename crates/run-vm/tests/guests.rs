@@ -69,14 +69,17 @@ mod tests {
     ) -> (Option<String>, String) {
         let mut machine = of_program(monitor, programs, number, program).listen(listen);
         set(&mut machine);
+        let is_wide = machine.wide;
         let outcome = machine.run().unwrap();
         println!("{}: {:?}", program.name, outcome.took);
-        (judge(program, &outcome), outcome.log)
+        regions(&outcome.log);
+        let wrong = judge::judge(program, &outcome, is_wide);
+        (wrong, outcome.log)
     }
 
     fn judge(program: &Program, outcome: &Outcome) -> Option<String> {
         regions(&outcome.log);
-        judge::judge(program, outcome)
+        judge::judge(program, outcome, false)
     }
 
     /// Where a translation file of 32 MiB has its first batch: behind two heads, and 5 and 128 blocks for the table.
@@ -725,6 +728,8 @@ mod tests {
         MacOs,
         MacOsWithoutAvx512,
         Linux,
+        /// Those of a wide machine, whose kernel has 48 bits of address.
+        Wide,
     }
 
     impl Homes {
@@ -735,16 +740,21 @@ mod tests {
                 (false, ..) => &[Homes::Linux],
                 (true, false, 1) => &[Homes::MacOs],
                 (true, false, _) => &[Homes::MacOsWithoutAvx512],
+                // `recode` and `remap`, `regions`, `exclusives` and those behind it, and all that aren't among the longest.
+                (true, true, 9 | 11 | 13 | 15 | 17) => {
+                    &[Homes::MacOsWithoutAvx512, Homes::Linux, Homes::Wide]
+                }
                 (true, true, _) => &[Homes::MacOsWithoutAvx512, Homes::Linux],
             }
         }
 
         fn set(self, machine: &mut Machine<'_>) {
             // The monitor takes a machine for macOS's by where its firmware is.
-            if self != Homes::Linux {
+            if matches!(self, Homes::MacOs | Homes::MacOsWithoutAvx512) {
                 machine.firmware = (1 << 20, vec![0; 1 << 16]);
             }
             machine.without_avx512 = self == Homes::MacOsWithoutAvx512;
+            machine.wide = self == Homes::Wide;
         }
     }
 
@@ -858,7 +868,7 @@ mod tests {
 
     fn as_on_a_real_chip(which: usize) {
         let monitor = flat(&file("ROOTSTOCK_MONITOR")).unwrap();
-        let programs = file("ROOTSTOCK_BARE");
+        let [programs, with_48_bits] = ["ROOTSTOCK_BARE", "ROOTSTOCK_BARE_WIDE"].map(file);
         let effort = number("BARE_EFFORT", 1);
         let (rest, path) = (Rest::of(which), new_path("part"));
         println!("part {which}: {rest:?}");
@@ -875,8 +885,13 @@ mod tests {
         for (number, program, registers) in part(which).flat_map(each) {
             let name = program.name;
             let set = |machine: &mut Machine<'_>| harder(machine, registers);
+            let programs = if registers == Homes::Wide {
+                &with_48_bits
+            } else {
+                &programs
+            };
             match (
-                run(&monitor, &programs, number, program, set),
+                run(&monitor, programs, number, program, set),
                 NOT_YET.contains(&name),
             ) {
                 (None, false) => (),
@@ -1009,6 +1024,34 @@ mod tests {
     }
 
     /// xorshift64.
+    /// The monitor is in the same 48 bits of address as the two halves of the guest, and each access asks whether its address is there. One that
+    /// did not would read what the monitor has, or change it.
+    #[test]
+    #[ignore = "needs /dev/kvm, the monitor and the ARM programs: cargo xtask vm; not in QEMU: it has no wide machine"]
+    fn a_wide_machine_gives_what_is_mapped_where_the_monitor_is() {
+        let number = CASES.iter().position(|of| of.name == "parts").unwrap();
+        let mut machine = Machine::new(flat(&file("ROOTSTOCK_MONITOR")).unwrap());
+        machine.wide = true;
+        machine.heap = heap();
+        machine.ram = Span {
+            at: RAM,
+            len: RAM_LEN,
+        };
+        machine.load.push((LOAD, file("ROOTSTOCK_BARE_WIDE")));
+        machine.arm_entry = LOAD;
+        machine.arm_x0 = (PROGRAMS.len() + number) as u64;
+        let outcome = machine.run().unwrap();
+        println!("{}{:?}", outcome.console, outcome.took);
+        let told = outcome
+            .console
+            .lines()
+            .filter(|line| line.contains("wrong"));
+        let is_right = |line: &str| line.contains(": 0 of ");
+        assert_eq!(outcome.end, End::Off, "{}", outcome.log);
+        assert_eq!(told.clone().count(), 3);
+        assert!(told.into_iter().all(is_right));
+    }
+
     fn random(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;

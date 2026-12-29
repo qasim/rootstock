@@ -39,15 +39,16 @@ const NOT_IN_QEMU: &str = "; not in QEMU: ";
 /// self-tests as well, so [`ON_USERS`] runs on a third.
 pub(crate) fn run(root: &Path, tests: &[&str]) -> ExitCode {
     let target = root.join("target");
-    let build = |what: &str, args: &[&str]| {
+    let build_in = |target: &Path, what: &str, args: &[&str]| {
         let status = Command::new("cargo")
             .args(["build", "--release", "--locked"])
             .args(args)
-            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_TARGET_DIR", target)
             .current_dir(root)
             .status();
         succeeded(what, status)
     };
+    let build = |what: &str, args: &[&str]| build_in(&target, what, args);
     let (features, tests) = match tests {
         ["--counts", rest @ ..] => ("--features=selftest,counts", rest),
         ["--checks", rest @ ..] => ("--features=selftest,checks", rest),
@@ -76,7 +77,10 @@ pub(crate) fn run(root: &Path, tests: &[&str]) -> ExitCode {
             }
         }
     }
-    let programs = target.join(GUEST_TARGET).join("release/bare");
+    // The programs' kernel is one with 48 bits of address there, and their file has the same name.
+    let target_wide = target.join("wide");
+    let [programs, wide_programs] =
+        [&target, &target_wide].map(|target| target.join(GUEST_TARGET).join("release/bare"));
     let test = |monitor: &Path, tests: &[&str]| {
         let mut nextest = Command::new("cargo");
         nextest
@@ -93,6 +97,7 @@ pub(crate) fn run(root: &Path, tests: &[&str]) -> ExitCode {
             .env("CARGO_TARGET_DIR", &target)
             .env("ROOTSTOCK_MONITOR", monitor)
             .env("ROOTSTOCK_BARE", &programs)
+            .env("ROOTSTOCK_BARE_WIDE", &wide_programs)
             .env(
                 "ROOTSTOCK_LINUX_EXAMPLE",
                 target.join("release/examples/linux"),
@@ -146,7 +151,10 @@ pub(crate) fn run(root: &Path, tests: &[&str]) -> ExitCode {
         succeeded("the tests on KVM", test(&file, &tests).status())
     };
     let for_both = ["--package=bare", &format!("--target={GUEST_TARGET}")];
-    if !build("building the ARM programs", &for_both) {
+    let wide = ["--package=bare", "--features=wide", for_both[1]];
+    if !build("building the ARM programs", &for_both)
+        || !build_in(&target_wide, "building them with 48 bits of address", &wide)
+    {
         return ExitCode::FAILURE;
     }
     let example = ["--package=run-vm", "--example=linux"];

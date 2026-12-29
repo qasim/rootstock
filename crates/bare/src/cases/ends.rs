@@ -7,12 +7,13 @@
 //!
 //! The same machine has to look after a program's own `TLBI`s while it is away, as another vCPU runs a thread of it. They are for a
 //! page here and there, and say nothing of all that lies between.
+use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 
 use crate::cases::{Samples, is_counted, now};
 use crate::mmu::{
-    Granule, MEMORY, NOT_GLOBAL, PXN, READ_ONLY, TABLE, Tables, USER, UXN, VALID, climb, fresh,
-    reach, use_low,
+    Granule, MEMORY, NOT_GLOBAL, PXN, READ_ONLY, TABLE, Tables, USER, UXN, VALID, WIDE, climb,
+    fresh, reach, use_low,
 };
 use crate::psci::{cpu_off, off};
 
@@ -97,6 +98,12 @@ fn make() {
 }
 
 fn read(at: u64) {
+    if WIDE {
+        // A kernel's plain access to a program's page is done by hand there, and that isn't what is asked here.
+        // SAFETY: as below.
+        unsafe { asm!("ldtr {0}, [{0}]", inout(reg) at => _, options(nostack, readonly)) };
+        return;
+    }
     // SAFETY: a page that is mapped, or memory of ours.
     unsafe { (at as *const u64).read_volatile() };
 }
