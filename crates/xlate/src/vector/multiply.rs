@@ -288,7 +288,7 @@ impl Emitter<'_> {
 
     /// Sums of four products of bytes, added.
     fn dot(&mut self, op: V3Op, lanes: Lanes, [d, n]: [V; 2], by: By) {
-        let [t0, t1, _] = self.vector_scratch();
+        let [t0, t1, t2] = self.vector_scratch();
         let to = self.vector_target(d, lanes, t0);
         let q = lanes == Lanes::Full;
         let (a, b) = (self.vector_operand(n), self.factor(by));
@@ -325,7 +325,8 @@ impl Emitter<'_> {
         if q {
             self.asm.vector_into(VEXTRACTI128, t1, t0, Some(1));
         }
-        self.asm.vector(VPHADDD, t0, t0, t1);
+        self.each_second_of(false, t2, t0, t1);
+        self.asm.vector(VPADDD, t0, t2, t0);
         let sum = self.vector_operand(d);
         self.asm.vector(VPADDD, to, t0, sum);
         self.vector_finish(d, lanes, Size::S, to);

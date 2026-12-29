@@ -397,11 +397,12 @@ impl Emitter<'_> {
 
     /// FADDP.
     fn add_pairs_of_halves(&mut self, lanes: Lanes, vd: V, vn: V, vm: V) {
-        let [t, u, _] = self.vector_scratch();
+        let [t, u, w] = self.vector_scratch();
         let wide = lanes == Lanes::Full;
         self.widen_halves(t, vn, lanes);
         self.widen_halves(u, vm, lanes);
-        self.asm.vector(VHADDPS.wide_if(wide), t, t, u);
+        self.each_second_of(wide, w, t, u);
+        self.asm.vector(VADDPS.wide_if(wide), t, w, t);
         if wide {
             // It took two pairs of each in turn.
             self.vector1_imm(VPERMQ, t, t, 0b11_01_10_00);

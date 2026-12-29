@@ -24,6 +24,8 @@ QEMU, must have the same one.
   one can't use.
 - Loops of a few instructions, such as those that clear or copy memory, went at half speed where their code happened to lie in two of the CPU's cache lines.
   They no longer do.
+- Cryptography with large numbers, as RSA and elliptic curves have them. In Debian on an AMD EPYC 9V74, OpenSSL signs
+  with RSA of 2,048 bits 650 times a second, where it did 496 times, and with P-256 32,800 times, where it did 25,600.
 
 ### Added
 

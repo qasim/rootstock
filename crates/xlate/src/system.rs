@@ -486,7 +486,9 @@ impl Emitter<'_> {
         self.asm.alu(Width::B64, Alu::Or, RAX, RDX);
         let mul = shown(offset_of!(Shown, cntvct_mul));
         self.asm.wide(Width::B64, Wide::Mul, mul);
-        self.asm.shift_pair(Width::B64, RAX, RDX, 32);
+        self.asm.shift(Width::B64, Shift::Shr, RAX, 32);
+        self.asm.shift(Width::B64, Shift::Shl, RDX, 32);
+        self.asm.alu(Width::B64, Alu::Or, RAX, RDX);
         let offset = shown(offset_of!(Shown, cntvct_offset));
         self.asm.alu(Width::B64, Alu::Add, RAX, offset);
     }
