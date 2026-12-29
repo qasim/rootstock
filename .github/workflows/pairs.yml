@@ -1,5 +1,6 @@
 # Which store-exclusives go by the value alone: a wrong answer there loses a store of another vCPU, rarely and without a trace. So the random programs of
-# crates/xlate/tests/depends.rs run at length, others each time, and mistakes are planted that they have to find.
+# crates/xlate/tests/depends.rs run at length, others each time, and mistakes are planted that they have to find. So do those of
+# crates/xlate/src/fp/tests/learnt.rs: loops over numbers that x86 leaves to us, whose code changes once there were many.
 name: Pairs
 
 on:
@@ -12,6 +13,8 @@ on:
       - crates/xlate/src/atomics.rs
       - crates/xlate/tests/depends.rs
       - crates/xlate/tests/several/**
+      - crates/xlate/src/fp.rs
+      - crates/xlate/src/fp/**
       - crates/a64/src/facts.rs
       - crates/runtime/src/exchange.rs
       - xtask/src/slips.rs
@@ -44,6 +47,28 @@ jobs:
           first=$((1000000 + (GITHUB_RUN_NUMBER * 4 + JOB) * 1000))
           for part in 0 1 2 3; do
             DEPENDS_FIRST=$((first + part * DEPENDS)) cargo test --locked -q -p xlate --test depends -- --nocapture > "$part.log" 2>&1 &
+            parts[part]=$!
+          done
+          good=true
+          for part in 0 1 2 3; do wait "${parts[part]}" || good=false; tail -150 "$part.log"; done
+          $good
+
+  floats:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test --release --locked -p xlate --lib --no-run
+      - name: 40,000 loops, on four CPUs
+        shell: bash
+        env:
+          LEARNT: 10000
+        run: |
+          for part in 0 1 2 3; do
+            LEARNT_FIRST=$((((GITHUB_RUN_NUMBER + 100) * 4 + part) * LEARNT)) cargo test --release --locked -q -p xlate --lib learnt -- --nocapture > "$part.log" 2>&1 &
             parts[part]=$!
           done
           good=true

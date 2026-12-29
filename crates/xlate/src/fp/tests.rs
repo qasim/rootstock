@@ -21,6 +21,8 @@ use by_hand::{Translator, operate};
 
 use crate::Request;
 
+mod learnt;
+
 const FZ16: u32 = 1 << 19;
 const FZ: u32 = 1 << 24;
 const DN: u32 = 1 << 25;

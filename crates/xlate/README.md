@@ -46,11 +46,13 @@ Three rules shape everything here; section 9 of [docs/interfaces.md](../../docs/
 - `tests/found.rs` translates code that was found on a machine from each of its words, and runs it as `tests/frames.rs` runs its
   own. The code stays out of the repository, so both tests are for whoever has some.
 - `src/fp/tests.rs` runs short random programs of floating point, scalar and on vectors, in every mode of FPCR, and
-  compares them with `soft` of [`by-hand`](../by-hand).
+  compares them with `soft` of [`by-hand`](../by-hand). `src/fp/tests/learnt.rs` does so with loops over numbers that x86 leaves to us, with
+  interrupts, before and after their code has changed for it. `LEARNT=N` runs N of them, `LEARNT_FIRST=M` begins with number M. Each night,
+  and with a change to `src/fp`, others run at length, as those of `tests/depends.rs` do.
 - `tests/atomics.rs` runs several vCPUs on the same memory, and interrupts one at every host instruction.
 - `tests/depends.rs` runs random programs with a load-exclusive, other accesses and its store-exclusive, and says where the value alone may not decide.
   Its head has what isn't in them. `DEPENDS=N` runs N pages of them, `DEPENDS_FIRST=M` begins with the page of number M. `cargo xtask slips` plants
-  mistakes in the rule, which it has to find. Both run at length each night, and with a change to that rule (`.github/workflows/pairs.yml`).
+  mistakes in the rule, which it has to find, and in the code of floating point for `learnt.rs`. Both run at length each night, and with a change to that rule (`.github/workflows/pairs.yml`).
 - `tests/tags.rs` runs the recorded accesses with a tag in their base register, against the same without, and programs
   that meet tags as they go.
 - `tests/better.rs` runs random loops, some with calls, in their second version against the same ones one instruction at a time, interrupts them
