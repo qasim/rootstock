@@ -449,23 +449,21 @@ fn rests_by_the_store(kept: &cache::store::Kept<'_>) {
     let ms = start::boot().tsc_hz / 1000;
     let number = me().number;
     if number == 0 && start::boot().cpus > 1 {
-        let has_heard = kept.with_lock(|| {
+        kept.with_lock(|| {
             STANDS.store(HOLDS, Release);
-            // Far longer than a full host keeps the other one from its CPU.
-            let end = x86::rdtsc() + 300 * ms;
+            // The other one judges, as it knows for how long it had no CPU.
+            let end = x86::rdtsc() + 5000 * ms;
             while STANDS.load(Acquire) != HEARD && x86::rdtsc() < end {
                 apart::pass();
                 core::hint::spin_loop();
             }
-            STANDS.load(Acquire) == HEARD
         });
-        assert!(has_heard, "a timer waited for the store's lock");
     } else if number == 1 {
         while STANDS.load(Acquire) != HOLDS {
             apart::pass();
             core::hint::spin_loop();
         }
-        let due = x86::rdtsc() + ms;
+        let (due, before) = (x86::rdtsc() + ms, patience::stolen());
         let look = || {
             if x86::rdtsc() >= due {
                 Ok(())
@@ -476,7 +474,14 @@ fn rests_by_the_store(kept: &cache::store::Kept<'_>) {
         patience::rest(look, || store::rest(kept));
         let late = (x86::rdtsc() - due) / (ms / 1000);
         STANDS.store(HEARD, Release);
-        log::log!("beside a lock that stands still a timer came {late} us late");
+        let without = (patience::stolen() - before) / 1000;
+        log::log!(
+            "beside a lock that stands still a timer came {late} us late, and the host had no CPU for {without} us"
+        );
+        assert!(
+            late < 300_000 + without,
+            "a timer waited for the store's lock"
+        );
         apic::deadline(0);
         x86::interrupts_for_a_moment();
         me().way.take_noted();
