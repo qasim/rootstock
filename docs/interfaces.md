@@ -87,14 +87,15 @@ pub struct Cpu {
     pub x: [u64; 31], pub sp: u64,        // sp: the current one
     pub pc: u64,                          // valid outside translated code only
     pub v: [[u64; 2]; 32],
-    pub qc: [u64; 2],                     // FPSR.QC is set if any bit is; `Cpu::fpsr()` puts the two together
     pub scratch: [u64; 8],
     pub tpidr_el0: u64,
     pub fpcr: u32, pub fpsr: u32,
     pub excl_addr: u64, pub excl_val: [u64; 2],   // LDXR's address and what it read; u64::MAX: the monitor is open
     pub dit: u64,                         // PSTATE.DIT at EL0, as MRS has it; at EL1 it is with the rest in `Private`
     pub seconds: u32,                     // so many more jumps by the second lookup table until one leaves for the first to be written
-    pub away: Apart<79>,                  // so that `rounds` is 1552 bytes on: see below
+    pub away: Apart<49>,                  // so that `qc` is 1296 bytes on: see below
+    pub qc: [[u64; 2]; 8],                // FPSR.QC is set if any bit is; `Cpu::fpsr()` puts it together. Saturating instructions that follow each other take them in turns, as each waits for the last one at its place
+    pub between: Apart<16>,               // so that `rounds` is 1552 bytes on
     pub rounds: [u64; 18],                // more of `scratch`, for all rounds of SHA-512 on a block (section 5)
     pub behind: Apart<4>,                 // so that `work` is 1728 bytes on
     pub work: [Work; 2],                  // ARM instructions of EL0 and EL1, and the stretches they came in: only units of a build with xlate's `work` count
@@ -102,7 +103,7 @@ pub struct Cpu {
 /// Ring 3 can only read it.
 #[repr(C, align(4096))]
 pub struct Shown {
-    pub apart: Apart<115>,                // the next is 920 bytes on: see below
+    pub apart: Apart<113>,                // the next is 904 bytes on: see below
     pub lookup: u64,                      // the address of the program's own table, for ring 3; ring 0's are in `Private`
     pub lookup_mask: u64,
     pub second: u64, pub second_mask: u64,   // the same of the second one (section 7)
@@ -112,7 +113,7 @@ pub struct Shown {
 /// Ring 3 has no address for it.
 #[repr(C, align(4096))]
 pub struct Private {
-    pub apart: Apart<115>,                // as in `Shown`
+    pub apart: Apart<113>,                // as in `Shown`
     pub ctx: Ctx,
     pub pan: u64,                         // PSTATE.PAN, 0 or 1: the truth, which AC follows
     pub pending: u32,                     // work for the next runtime entry
@@ -124,7 +125,7 @@ pub struct Private {
     pub may_switch: u64,                  // 1: units of EL1 may note a write of a TTBR and go on, if PAN is set (section 8)
     pub switched: u64,                    // 1: one has, and the host has not seen to it yet
     pub ready: [Ready; 2],                // of EL0 and EL1: what a host needs to go there by itself (section 6)
-    pub behind: Apart<49>,                // so that `regs` is 1424 bytes on
+    pub behind: Apart<51>,                // so that `regs` is 1424 bytes on
     pub regs: [u64; 256],                 // all other system registers, by `el1::Place`
 }
 /// `ctx`: what the level's current lookup table is for. `returns`: its `rsp`, or 0: only the runtime may enter code of that level.
@@ -141,7 +142,7 @@ pub enum Home { Reg(u8), Slot, Smallest(u8) }   // Slot: its place in Cpu. Small
 ```
 
 **No two places of a `Vcpu` that units use are 1,024 bytes apart, or a multiple of that.** A Zen 4 gives a load what was stored last by the same base register with the same lower ten bits of displacement, and begins again
-when it sees the mistake: 20 to 100 cycles, unless it has learned that for this very load. So the fields of `Shown` and `Private` begin where those of `Cpu` end, modulo 1,024, the places of `el1::Place` meet only V8 to V31, `Cpu::rounds` V16 to V24 and places of theirs, and `Cpu::work` two of the vector registers and debug registers. Assertions
+when it sees the mistake: 20 to 100 cycles, unless it has learned that for this very load. So the fields of `Shown` and `Private` begin where those of `Cpu` end, modulo 1,024, the places of `el1::Place` meet only V8 to V31, `Cpu::qc` V0 to V7, which are in registers on every host, `Cpu::rounds` V16 to V24 and places of theirs, and `Cpu::work` two of the vector registers and debug registers. Assertions
 beside the types hold that. Accesses by another base register don't count, and a Core of the 13th generation has no such distance.
 
 **One plan per machine**, chosen at its start: `Plan::for_macos` where `Boot.firmware` is at 1 MiB, as in Apple's virtual machines, and `Plan::new` for all others. The monitor's log has the plan's number. They differ in two of the eight ARM registers, X8 and X9 for X2 and X21, as Apple's compiler and GCC pass things in others. Translated code and stubs hold for one plan and never ask which. A unit may move registers about inside itself (loops, functions), but is entered and left in the plan, and its side
