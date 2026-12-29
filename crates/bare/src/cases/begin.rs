@@ -12,6 +12,8 @@
 //! As on every machine, a firmware has run before all that.
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
+pub(crate) mod starts;
+
 use crate::cases::common::{RET, write};
 use crate::cases::{Samples, now};
 use crate::cpu::{DONE, Frame, SVC, enter, user};
@@ -464,6 +466,8 @@ fn make() {
 struct Vcpu {
     cpu: usize,
     space: usize,
+    /// Of so many.
+    spaces: usize,
     random: Random,
 }
 
@@ -472,6 +476,11 @@ const PARTS: [usize; 5] = [CALLED, FILES, ZEROS, COPIES, CALLS];
 
 impl Vcpu {
     fn new(cpu: usize) -> Vcpu {
+        Vcpu::with_spaces(cpu, SPACES)
+    }
+
+    /// One that is a program in one after the other of so many spaces.
+    fn with_spaces(cpu: usize, spaces: usize) -> Vcpu {
         // 16 bits of ASID, nothing in the low half, and PAN as every kernel has it that runs programs.
         set!("tcr_el1", read!("tcr_el1") | 1 << 36);
         use_low(MEMORY_AT.nothing.load(SeqCst));
@@ -482,6 +491,7 @@ impl Vcpu {
         Vcpu {
             cpu,
             space: 0,
+            spaces,
             random,
         }
     }
@@ -590,8 +600,8 @@ impl Vcpu {
             // SAFETY: memory of ours.
             unsafe { reach::<u64>(at).read_volatile() };
         }
-        self.space = (self.space + 1) % SPACES;
-        let number = (self.cpu * SPACES + self.space) as u64;
+        self.space = (self.space + 1) % self.spaces;
+        let number = (self.cpu * self.spaces + self.space) as u64;
         Space {
             root: MEMORY_AT.spaces.load(SeqCst) + number * SPACE_PAGES * PAGE,
             asid: number + 1,

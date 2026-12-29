@@ -19,7 +19,7 @@ use super::common::{Line, together};
 use super::now;
 use crate::mmu::{Granule, MEMORY as NORMAL, PXN, Tables, UXN, climb, fresh, reach, use_low};
 use crate::psci::cpu_off;
-use crate::start::number;
+use crate::start::{CPUS as CPUS_AT_MOST, number};
 
 static CPUS: Line = Line::new();
 /// What they do.
@@ -338,4 +338,38 @@ pub(crate) fn other() -> ! {
         DONE.add(1);
     }
     cpu_off()
+}
+
+/// An object of each vCPU's for [`some`], and the class of all, whose flag is set. An object says how far its class is from [`CLASS`], as these
+/// are at addresses of the high half.
+static OBJECTS_OF: [Line; CPUS_AT_MOST] = [const { Line::new() }; CPUS_AT_MOST];
+static CLASS: AtomicU64 = AtomicU64::new(4);
+
+/// So many holders more and less by turns, of an object of this vCPU's: what a program does all along while it does something else.
+pub(crate) fn some(times: u64) {
+    let object = OBJECTS_OF[number()].at();
+    for n in 0..times {
+        let more = if n % 2 == 0 {
+            1 << 32
+        } else {
+            (1_u64 << 32).wrapping_neg()
+        };
+        // SAFETY: loads and stores of the object and its class, which are memory of ours, and registers of its own.
+        unsafe {
+            asm!(
+                "2: ldxr {word}, [{at}]",
+                "add {class}, {class}, {word:w}, uxtw",
+                "ldr {flag}, [{class}]",
+                "tbz {flag:w}, #2, 3f",
+                "add {flag}, {word}, {more}",
+                "stlxr {word:w}, {flag}, [{at}]",
+                "cbnz {word:w}, 2b",
+                "b 4f",
+                "3: clrex",
+                "4:",
+                at = in(reg) object, more = in(reg) more, class = inout(reg) CLASS.as_ptr() => _, word = out(reg) _, flag = out(reg) _,
+                options(nostack)
+            );
+        }
+    }
 }

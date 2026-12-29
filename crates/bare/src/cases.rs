@@ -128,6 +128,7 @@ pub(crate) fn run(number: usize, name: &str) {
         "write" => retain::writes(8),
         "fill" => fill::run(),
         "begin" => begin::run(),
+        "starts" => begin::starts::run(),
         "ends" => ends::run(),
         "sides" => begin::sides(true),
         "straight" => begin::sides(false),
@@ -167,6 +168,7 @@ pub(crate) fn other(number: usize, name: &str) -> ! {
         "fill" => fill::other(number),
         "aged" => aged::other(number),
         "begin" => begin::other(number),
+        "starts" => begin::starts::other(number),
         "ends" => ends::other(number),
         _ => {
             say!("{name} has nothing to do for vCPU {number}");

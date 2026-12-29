@@ -245,6 +245,7 @@ pub const CASES: &[Case] = cases! {
     "one-block" 1
     "left-blocks" 1
     "pairs" 8
+    "starts" 8 room 1024
 };
 
 /// The first line in which two answers differ.
@@ -313,8 +314,13 @@ mod tests {
     fn loops_that_cases_time_are_aligned_so_that_no_page_ends_in_them() {
         let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/src/cases");
         let (mut loops, mut wrong) = (0, Vec::new());
-        for file in std::fs::read_dir(cases).unwrap() {
-            let path = file.unwrap().path();
+        let mut left = Vec::from([std::path::PathBuf::from(cases)]);
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                let inside = std::fs::read_dir(path).unwrap();
+                left.extend(inside.map(|entry| entry.unwrap().path()));
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             for (at, _) in text
                 .match_indices(" asm!(")

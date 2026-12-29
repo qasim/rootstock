@@ -113,11 +113,18 @@ impl Granule {
     }
 }
 
-/// Zeroed memory: `pages` pages of 16 KiB, aligned to their whole size where that is a power of two.
+/// Zeroed memory: `pages` pages of 16 KiB, aligned to their whole size where that is a power of two, up to the 32 MiB of a block, and to 2 MiB
+/// at most where it is none.
 pub(crate) fn fresh(pages: u64) -> u64 {
     let len = pages << 14;
-    let align = len.next_power_of_two();
+    let most = if len.is_power_of_two() { 32 } else { 2 };
+    let align = len.next_power_of_two().min(most << 20);
     let at = (POOL + USED.load(SeqCst)).next_multiple_of(align);
+    let end = RAM + bare::RAM_LEN;
+    assert!(
+        at + len <= end,
+        "{pages} pages at {at:x} end behind the memory"
+    );
     // The first vCPU alone takes memory.
     USED.store(at + len - POOL, SeqCst);
     // SAFETY: memory that nobody has yet.
