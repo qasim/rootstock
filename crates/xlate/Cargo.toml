@@ -30,6 +30,8 @@ runtime = { workspace = true }
 # Its test runs what is translated.
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 litmus = { workspace = true }
+# What this CPU doesn't have, done by a signal's handler.
+libc = { workspace = true }
 
 [features]
 # The second versions of hot code. Without it a change of `src/better` alone leaves the units in translation files as good as they were.

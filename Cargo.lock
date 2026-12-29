@@ -258,6 +258,7 @@ dependencies = [
  "cache",
  "el1",
  "image",
+ "libc",
  "litmus",
  "made-of",
  "run-user",
