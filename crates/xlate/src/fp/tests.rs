@@ -1408,3 +1408,92 @@ fn lanes_become_integers_without_help() {
         }
     }
 }
+
+/// Where an instruction before it leaves the top bit clear, a conversion of an integer without a sign doesn't ask for that bit. So this has
+/// instructions that do and others that seem to.
+#[test]
+fn an_integer_without_a_sign_becomes_a_number_whatever_made_it() {
+    // Of x3 from x4 or w4 (and w5): ubfx #5, #40; ubfx #0, #63; lsr #1; lsr #0; lsl #1; ubfiz #3, #60; lsl #3; and with all but the top bit,
+    // and with the upper half; add of w and of x; mov of w; sbfx #0, #63; csel of w.
+    const MAKERS: [u32; 14] = [
+        0xd345_b083,
+        0xd340_f883,
+        0xd341_fc83,
+        0xd340_fc83,
+        0xd37f_f883,
+        0xd37d_ec83,
+        0xd37d_f083,
+        0x9240_f883,
+        0x9260_7c83,
+        0x0b04_0083,
+        0x8b04_0083,
+        0x2a04_03e3,
+        0x9340_f883,
+        0x1a85_0083,
+    ];
+    // ucvtf d2 or s2, x3; ucvtf d2, x3, #7; ucvtf d2, w3.
+    const CONVERSIONS: [u32; 4] = [0x9e63_0062, 0x9e23_0062, 0x9e43_e462, 0x1e63_0062];
+    let made = |maker: u32, x: u64| match maker {
+        0xd345_b083 => x >> 5 & 0xff_ffff_ffff,
+        0xd340_f883 | 0x9240_f883 => x & u64::MAX >> 1,
+        0xd341_fc83 => x >> 1,
+        0xd340_fc83 => x,
+        0xd37f_f883 | 0x8b04_0083 => x << 1,
+        0xd37d_ec83 => x << 4 >> 1,
+        0xd37d_f083 => x << 3,
+        0x9260_7c83 => x >> 32 << 32,
+        0x0b04_0083 => u64::from((x as u32) << 1),
+        0x9340_f883 => ((x << 1).cast_signed() >> 1).cast_unsigned(),
+        _ => u64::from(x as u32),
+    };
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    for features in [Features::default(), run_user::features()] {
+        let mut tester = tester(features).unwrap();
+        for (maker, conversion) in MAKERS
+            .iter()
+            .flat_map(|&maker| CONVERSIONS.map(|conversion| (maker, conversion)))
+        {
+            for number in [
+                0,
+                1,
+                !0,
+                1 << 63,
+                1 << 62,
+                (1 << 63) - 1,
+                0x8000_0000_0000_0401,
+                0xffff_ffff,
+                0x8000_0000,
+                0x4000_0000_0000_0001,
+            ] {
+                let mut before = State {
+                    x: [7; 31],
+                    sp: 0,
+                    pc: CODE_AT,
+                    nzcv: 0x4000_0000,
+                    v: [!0; 32],
+                    fpcr: 0,
+                    fpsr: 0,
+                };
+                (before.x[4], before.x[5]) = (number, number);
+                let words = [maker, conversion];
+                let mut between = before;
+                between.x[3] = made(maker, number);
+                let (mut after, _) = expected(&between, &words[1..]);
+                after.pc += 4;
+                let mut now = before;
+                let mut memory = Window {
+                    at: WINDOW_AT,
+                    bytes: &mut window,
+                };
+                let outcome = tester.run(&words, &mut now, &mut memory);
+                assert_eq!(
+                    (outcome, now),
+                    (Outcome::Done, after),
+                    "{}; {} of {number:x}",
+                    decode(maker),
+                    decode(conversion)
+                );
+            }
+        }
+    }
+}

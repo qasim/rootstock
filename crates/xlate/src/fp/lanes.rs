@@ -4,7 +4,7 @@
 //! runtime then does them all. A vector of 64 bits is 128 with zeros above, so that nothing there traps
 //! or tells of anything; where zeros would, the lower half is there twice.
 
-use a64::{Inst, Lanes, Round, Size, V, V2Op, V3Op, VAcrossOp, VNarrowOp, VPairOp};
+use a64::{Inst, Lanes, Reg, Round, Size, V, V2Op, V3Op, VAcrossOp, VNarrowOp, VPairOp};
 use unit::Ctx;
 
 use super::{AS_MXCSR, DOWN, QUIET, TO_EVEN, TO_ZERO, UP, power, width};
@@ -1403,7 +1403,7 @@ impl Emitter<'_> {
                         if signed {
                             self.signed_from_general(sf, esz, to, RAX.into());
                         } else {
-                            self.unsigned_from_general(sf, esz, to, RAX);
+                            self.unsigned_from_general(sf, esz, to, RAX, Reg::ZR);
                         }
                     }
                 }

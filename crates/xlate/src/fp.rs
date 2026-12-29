@@ -1273,7 +1273,7 @@ impl Emitter<'_> {
                 self.copy(Width::B32, RAX, rn);
                 RAX
             };
-            self.unsigned_from_general(sf, inner, to, from);
+            self.unsigned_from_general(sf, inner, to, from, rn);
         }
         if size == Size::H {
             return self.write_half(vd, to);
@@ -1294,28 +1294,34 @@ impl Emitter<'_> {
         self.asm.vector_from(op, width(sf), to, w, from);
     }
 
-    /// The same without a sign; of 32 bits, the register's others are zero.
-    fn unsigned_from_general(&mut self, sf: bool, size: Size, to: Xmm, from: Gpr) {
+    /// The same without a sign; of 32 bits, the register's others are zero. `register`: where the integer is from.
+    fn unsigned_from_general(&mut self, sf: bool, size: Size, to: Xmm, from: Gpr, register: Reg) {
         let [_, _, w] = self.vector_scratch();
         let op = by(size, VCVTSI2SS, VCVTSI2SD);
         if sf {
-            self.asm.test(Width::B64, from, from);
-            let large = self.asm.skip_if(Cc::S);
-            self.asm.vector_from(op, Width::B64, to, w, from);
-            let done = self.asm.skip();
-            self.asm.land(large);
-            // Half of it, with a last bit that says if anything was lost, and that twice.
-            self.asm.mov(Width::B32, RCX, from);
-            self.asm.mov(Width::B64, RAX, from);
-            self.asm.alu_imm(Width::B32, Alu::And, RCX, 1);
-            self.asm.shift(Width::B64, Shift::Shr, RAX, 1);
-            self.asm.alu(Width::B64, Alu::Or, RAX, RCX);
-            self.asm.vector_from(op, Width::B64, to, w, RAX);
-            self.asm.vector(by(size, VADDSS, VADDSD), to, to, to);
-            self.asm.land(done);
-        } else {
-            self.asm.vector_from(op, Width::B64, to, w, from);
+            if self.avx512() {
+                let op = by(size, VCVTUSI2SS, VCVTUSI2SD);
+                return self.asm.vector_from(op, Width::B64, to, w, from);
+            }
+            if let Some(since) = self.positive_since(register) {
+                // Whoever was stopped in between may come back with another number there.
+                self.count_on_since(since);
+            } else if self.is_again() {
+                // Half of it, with a last bit that says if anything was lost, and that twice.
+                self.asm.mov(Width::B32, RCX, from);
+                self.asm.mov(Width::B64, RAX, from);
+                self.asm.alu_imm(Width::B32, Alu::And, RCX, 1);
+                self.asm.shift(Width::B64, Shift::Shr, RAX, 1);
+                self.asm.alu(Width::B64, Alu::Or, RAX, RCX);
+                self.asm.vector_from(op, Width::B64, to, w, RAX);
+                return self.asm.vector(by(size, VADDSS, VADDSD), to, to, to);
+            } else {
+                // Hardly any integer of a program is so large.
+                self.asm.test(Width::B64, from, from);
+                self.again_if(Cc::S);
+            }
         }
+        self.asm.vector_from(op, Width::B64, to, w, from);
     }
 
     /// FJCVTZS: the lowest 32 bits of the integer part. Where that is more than there is in 32 bits, they are taken from

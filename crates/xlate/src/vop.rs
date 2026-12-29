@@ -335,6 +335,8 @@ macro_rules! evex {
 evex! {
     VCVTTPD2QQ    P66 1 0x7a W1,
     VCVTUDQ2PS    PF2 1 0x7a W0,
+    VCVTUSI2SS    PF3 1 0x7b W0,
+    VCVTUSI2SD    PF2 1 0x7b W0,
     VCVTUQQ2PD    PF3 1 0x7a W1,
     VCVTQQ2PD     PF3 1 0xe6 W1,
     VPRORD_0      P66 1 0x72 W0,

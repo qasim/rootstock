@@ -1,8 +1,8 @@
 //! Integer arithmetic, logic, shifts, moves and selections on general registers.
 
 use a64::{
-    BitfieldOp, Cond, Extend, Inst, LogicOp, MinMaxOp, MovOp, Reg, SelOp, Shift as ArmShift, Size,
-    UnaryOp,
+    BitfieldOp, Cond, Extend, Fill, Inst, LogicOp, MinMaxOp, MovOp, Reg, SelOp, Shift as ArmShift,
+    Size, UnaryOp,
 };
 
 use crate::asm::{Alu, Cc, Count, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Short, Wide, Width};
@@ -793,6 +793,51 @@ impl Emitter<'_> {
             }
         }
         false
+    }
+
+    /// If one of the last few instructions has left a register of 64 bits with a top bit of 0, whatever it was made from, that one's word.
+    pub(crate) fn positive_since(&self, register: Reg) -> Option<u32> {
+        const LAST: usize = 12;
+        let bit = 1_u32.checked_shl(register.0.into())?;
+        let (steps, here) = (self.steps(), self.here());
+        for at in (here.saturating_sub(LAST)..here).rev() {
+            let (step, behind) = (&steps[at], &steps[at + 1]);
+            if step.kind != Kind::Next || behind.leader || behind.word != step.word + 1 {
+                return None;
+            }
+            if step.defs.x & bit == 0 {
+                continue;
+            }
+            let is_positive = match step.inst {
+                Inst::Bitfield {
+                    op: BitfieldOp::Ubfm,
+                    immr,
+                    imms,
+                    ..
+                } => imms != 63 && (imms >= immr || immr - imms > 1) || immr != 0 && imms == 63,
+                Inst::LogicImm {
+                    op: LogicOp::And | LogicOp::Ands,
+                    imm,
+                    ..
+                } => imm >> 63 == 0,
+                Inst::Load { size, fill, .. } => {
+                    fill == Fill::Zero && size != Size::D || fill == Fill::Sign32
+                }
+                Inst::AddSubImm { sf, .. }
+                | Inst::AddSubReg { sf, .. }
+                | Inst::AddSubExt { sf, .. }
+                | Inst::LogicReg { sf, .. }
+                | Inst::MovWide { sf, .. }
+                | Inst::Extr { sf, .. }
+                | Inst::ShiftReg { sf, .. }
+                | Inst::Div { sf, .. }
+                | Inst::MulAdd { sf, .. }
+                | Inst::CondSel { sf, .. } => !sf,
+                _ => false,
+            };
+            return is_positive.then_some(step.word);
+        }
+        None
     }
 
     /// The constant that the last few instructions have made in a register of 64 bits, if they have, and the word of the first of them.
