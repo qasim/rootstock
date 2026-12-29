@@ -31,6 +31,15 @@ Three rules shape everything here; section 9 of [docs/interfaces.md](../../docs/
 - `src/maker.rs`: `Maker`, all of it with the settings of a machine. [`by-hand`](../by-hand) has it as [`runtime`](../runtime) uses it,
   with the instructions that are done in Rust.
 
+## Which instructions cost a multiple of the others
+
+`examples/dear.rs` tells it for the code of real programs: what is done by the runtime, which pairs of exclusives keep all other vCPUs out,
+and what takes 100 bytes of code or more, each with how often it is there. Nobody keeps a list: it translates every word, and what comes out
+says it. A commit that makes a form dearer says how often that form is in real programs. A line of `pieces` has an offset and a length in a
+file, in bytes, the address that this piece of code runs at, and the file:
+
+    cargo run --release -p xlate --example dear < pieces
+
 ## Tests
 
 - `tests/chip.rs` runs every recorded instruction case and compares it with what a real ARM chip did, then again
