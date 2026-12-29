@@ -68,6 +68,70 @@ const TOLD: u32 = 50;
 /// A vCPU without work that comes to look so many milliseconds behind its timer has slept through it.
 const RESTED: u64 = 50;
 
+/// What a vCPU went without in a stretch.
+#[derive(Clone, Copy)]
+struct Without {
+    /// For how many ns the host had no CPU for it.
+    stolen: u64,
+    /// How often its thread left the CPU.
+    left: u32,
+}
+
+impl Without {
+    /// So far, ever.
+    fn now() -> Without {
+        Without {
+            stolen: patience::stolen(),
+            left: patience::left(),
+        }
+    }
+
+    fn since(self, from: Without) -> Without {
+        Without {
+            stolen: self.stolen - from.stolen,
+            left: self.left.wrapping_sub(from.left),
+        }
+    }
+}
+
+impl Display for Without {
+    fn fmt(&self, to: &mut Formatter<'_>) -> core::fmt::Result {
+        let ms = self.stolen / 1_000_000;
+        write!(
+            to,
+            "the host had no CPU for it for {ms} ms, and its thread left the CPU {} times",
+            self.left
+        )
+    }
+}
+
+/// One of a vCPU's own.
+struct Stored {
+    stolen: AtomicU64,
+    left: AtomicU32,
+}
+
+impl Stored {
+    const fn new() -> Stored {
+        Stored {
+            stolen: AtomicU64::new(0),
+            left: AtomicU32::new(0),
+        }
+    }
+
+    fn load(&self) -> Without {
+        Without {
+            stolen: self.stolen.load(Relaxed),
+            left: self.left.load(Relaxed),
+        }
+    }
+
+    fn store(&self, its: Without) {
+        self.stolen.store(its.stolen, Relaxed);
+        self.left.store(its.left, Relaxed);
+    }
+}
+
 struct Sum {
     /// How many were long, and how long together.
     long: AtomicU64,
@@ -88,8 +152,7 @@ struct Stretch {
     /// How many cycles it took, and when it was over.
     took: AtomicU64,
     until: AtomicU64,
-    /// For how many ns of it the host had no CPU for the vCPU.
-    stolen: AtomicU64,
+    without: Stored,
     /// Of an access to a device, the ARM-physical address; or 0.
     at: AtomicU64,
 }
@@ -106,13 +169,13 @@ struct Own {
     within: AtomicU8,
     /// Since when its timer is to come.
     set: AtomicU64,
-    /// For how many ns the host had no CPU for it until its timer came last.
-    stolen: AtomicU64,
+    /// What it had gone without, ever, when its timer came last.
+    without: Stored,
     /// What a handler of an interrupt has found and can't say, as the log may be held by whom it interrupted.
     unsaid: AtomicBool,
     late: AtomicU64,
     late_in: AtomicU8,
-    taken: AtomicU64,
+    taken: Stored,
     /// For how long it has been halted for want of work, ever.
     slept: AtomicU64,
 }
@@ -123,7 +186,7 @@ static OWN: [Own; abi::MAX_CPUS as usize] = [const {
             Stretch {
                 took: AtomicU64::new(0),
                 until: AtomicU64::new(0),
-                stolen: AtomicU64::new(0),
+                without: Stored::new(),
                 at: AtomicU64::new(0),
             }
         }; ALL.len()],
@@ -131,11 +194,11 @@ static OWN: [Own; abi::MAX_CPUS as usize] = [const {
         doing: AtomicU8::new(0),
         within: AtomicU8::new(0),
         set: AtomicU64::new(0),
-        stolen: AtomicU64::new(0),
+        without: Stored::new(),
         unsaid: AtomicBool::new(false),
         late: AtomicU64::new(0),
         late_in: AtomicU8::new(0),
-        taken: AtomicU64::new(0),
+        taken: Stored::new(),
         slept: AtomicU64::new(0),
     }
 }; abi::MAX_CPUS as usize];
@@ -183,13 +246,13 @@ pub(crate) fn during<T>(what: What, run: impl FnOnce() -> T) -> T {
         return run();
     }
     own.doing.store(what as u8 + 1, Relaxed);
-    let (from, stolen) = (x86::rdtsc(), patience::stolen());
+    let (from, before) = (x86::rdtsc(), Without::now());
     let done = run();
     let took = x86::rdtsc() - from;
     own.doing.store(0, Relaxed);
-    let stolen = patience::stolen() - stolen;
-    if note(what, took, stolen) {
-        tell(what, took, stolen);
+    let without = Without::now().since(before);
+    if note(what, took, without) {
+        tell(what, took, without);
     }
     done
 }
@@ -304,8 +367,8 @@ impl Display for When {
 /// The timer's interrupt has come, which was to come at `at`. For its handler, with interrupts off.
 pub(crate) fn timer(at: u64) {
     let own = own();
-    let stolen = patience::stolen();
-    let before = own.stolen.swap(stolen, Relaxed);
+    let (now, before) = (Without::now(), own.without.load());
+    own.without.store(now);
     // What is timed says so itself.
     if at == 0 || own.doing.load(Relaxed) != 0 {
         return;
@@ -319,11 +382,11 @@ pub(crate) fn timer(at: u64) {
         None if patience::is_asleep(me().number as usize) => What::Asleep,
         None => What::Else,
     };
-    let taken = stolen - before;
+    let taken = now.since(before);
     if note(what, late, taken) {
         own.late.store(late, Relaxed);
         own.late_in.store(what as u8, Relaxed);
-        own.taken.store(taken, Relaxed);
+        own.taken.store(taken);
         own.unsaid.store(true, Relaxed);
     }
 }
@@ -334,13 +397,13 @@ pub(crate) fn say() {
     if own.unsaid.load(Relaxed) {
         own.unsaid.store(false, Relaxed);
         let what = ALL[usize::from(own.late_in.load(Relaxed))];
-        tell(what, own.late.load(Relaxed), own.taken.load(Relaxed));
+        tell(what, own.late.load(Relaxed), own.taken.load());
     }
 }
 
 /// Counts one that is over just now. Whether it is worth a line. Nothing of the ARM system runs on the monitor's own vCPU, so nobody
 /// misses what that one lets wait.
-fn note(what: What, took: u64, stolen: u64) -> bool {
+fn note(what: What, took: u64, without: Without) -> bool {
     if own::is_it() {
         return false;
     }
@@ -349,7 +412,7 @@ fn note(what: What, took: u64, stolen: u64) -> bool {
     if took > most.took.load(Relaxed) {
         most.took.store(took, Relaxed);
         most.until.store(x86::rdtsc(), Relaxed);
-        most.stolen.store(stolen, Relaxed);
+        most.without.store(without);
         most.at.store(own.at.load(Relaxed), Relaxed);
     }
     let took = milliseconds(took);
@@ -377,17 +440,16 @@ pub(crate) fn tells_again() {
     LINES.store(0, Release);
 }
 
-fn tell(what: What, took: u64, stolen: u64) {
+fn tell(what: What, took: u64, without: Without) {
     let Some(end) = line() else {
         return;
     };
     log::log!(
-        "monitor: vCPU {} heard nothing for {} ms {what}{}, until {} ms after the start; the host had no CPU for it for {} ms{end}",
+        "monitor: vCPU {} heard nothing for {} ms {what}{}, until {} ms after the start; {without}{end}",
         me().number,
         milliseconds(took),
         Address(what, own().at.load(Relaxed)),
         since_start(),
-        stolen / 1_000_000,
     );
 }
 
@@ -427,11 +489,11 @@ pub(crate) fn tell_all() {
             && let Some((cpu, most)) = longest(what)
         {
             log::log!(
-                "monitor: {times} times over {LONG} ms {what}, {all} ms in all; the longest {} ms on vCPU {cpu}{}, until {} ms after the start; the host had no CPU for it for {} ms",
+                "monitor: {times} times over {LONG} ms {what}, {all} ms in all; the longest {} ms on vCPU {cpu}{}, until {} ms after the start; {}",
                 milliseconds(most.took.load(Relaxed)),
                 Address(what, most.at.load(Relaxed)),
                 milliseconds(most.until.load(Relaxed) - BEGAN.load(Relaxed)),
-                most.stolen.load(Relaxed) / 1_000_000,
+                most.without.load(),
             );
         }
     }
