@@ -1334,3 +1334,77 @@ fn a_number_out_of_reach_is_rounded_without_help() {
         }
     }
 }
+
+/// Skia has FCVTNU for each colour that it stores, and a decoder of images FCVTZS with bits behind the point. Of numbers that an integer
+/// is near enough to no conversion of S asks the runtime, nor one of D to integers with a sign. Numbers with one are 0 without.
+#[test]
+fn lanes_become_integers_without_help() {
+    let forms = vector_forms();
+    let words = forms.values().flatten().filter(|&&word| {
+        use V2Op::{
+            Fcvtas, Fcvtau, Fcvtms, Fcvtmu, Fcvtns, Fcvtnu, Fcvtps, Fcvtpu, Fcvtzs, Fcvtzu,
+        };
+        match decode(word) {
+            Inst::VFixed {
+                to_int,
+                signed,
+                esz,
+                ..
+            } => to_int && (esz == Size::S || signed && esz == Size::D),
+            Inst::V2 { op, esz, .. } => {
+                let signed = matches!(op, Fcvtas | Fcvtms | Fcvtns | Fcvtps | Fcvtzs);
+                let unsigned = matches!(op, Fcvtau | Fcvtmu | Fcvtnu | Fcvtpu | Fcvtzu);
+                esz == Size::S && (signed || unsigned) || esz == Size::D && signed
+            }
+            _ => false,
+        }
+    });
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    let mut words: Vec<u32> = words.copied().collect();
+    // By each kind of registers.
+    words.extend(words.clone().iter().map(|word| word | 17 << 5 | 31));
+    assert!(words.len() > 100, "{}", words.len());
+    for word in words {
+        // Little enough for 32 bits behind the point.
+        for lanes in [
+            [0x3e80_0000_u32, 0x3e80_0001, 0, 0x3e7f_ffff],
+            [0xbe80_0000, 0x3e80_0001, 0x8000_0000, 0xbe7f_ffff],
+        ] {
+            let plan = Plan::new(Features::default());
+            let translator = Counting(Translator::new(plan.clone()), 0);
+            let mut tester = Tester::new(translator, plan).unwrap();
+            let mut before = State {
+                x: [0; 31],
+                sp: 0,
+                pc: CODE_AT,
+                nzcv: 0,
+                v: [0; 32],
+                fpcr: 0,
+                fpsr: 0,
+            };
+            let word = if word >> 5 & 31 == 0 {
+                word | 1 << 5
+            } else {
+                word
+            };
+            before.v[(word >> 5 & 31) as usize] = lanes
+                .iter()
+                .rev()
+                .fold(0, |all, &lane| all << 32 | u128::from(lane));
+            let (after, _) = expected(&before, &[word]);
+            let mut now = before;
+            let mut memory = Window {
+                at: WINDOW_AT,
+                bytes: &mut window,
+            };
+            let outcome = tester.run(&[word], &mut now, &mut memory);
+            let what = decode(word);
+            assert_eq!(
+                (outcome, now),
+                (Outcome::Done, after),
+                "{what} of {lanes:x?}"
+            );
+            assert_eq!(tester.translator().1, 0, "{what} of {lanes:x?}");
+        }
+    }
+}
