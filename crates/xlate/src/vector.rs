@@ -4,6 +4,7 @@
 //! An emitter reads its sources where they are, in a host register or in the vCPU, works in the three
 //! scratch registers, and writes the destination last, since that may be one of the sources.
 
+mod aes;
 mod arithmetic;
 mod hash;
 mod lanes;
@@ -129,8 +130,7 @@ pub(crate) struct Zeros {
     /// The state of SHA-256 in these two, abcd and efgh, is in the second and the third scratch register as
     /// x86 wants it, while [`crate::asm::Asm::scratch_writes`] is this.
     rounds: Option<([V; 2], [u32; 2])>,
-    /// The second scratch register has this lane of a register in these lanes, while the first number of
-    /// [`crate::asm::Asm::scratch_writes`] is this.
+    /// The second scratch register has this of a register, while the first number of [`crate::asm::Asm::scratch_writes`] is this.
     spread: Option<(Spread, u32)>,
     /// For each register, which of its lanes are known to be no NaN: a bit for each S, and above them one
     /// for each D. Known from a comparison for less, which traps for a quiet NaN as for a signaling one, and
@@ -141,13 +141,26 @@ pub(crate) struct Zeros {
     clear: Option<u32>,
 }
 
-/// A lane of a register in all of some lanes.
+/// What was made of a register, for the instructions to come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Spread {
-    pub(crate) from: V,
-    pub(crate) lane: u8,
-    pub(crate) esz: Size,
-    pub(crate) lanes: Lanes,
+pub(crate) enum Spread {
+    /// One of its lanes in all of some lanes.
+    Lane {
+        from: V,
+        lane: u8,
+        esz: Size,
+        lanes: Lanes,
+    },
+    /// Its four words the other way round, as x86's instructions for SHA-1 have the state.
+    Backwards(V),
+}
+
+impl Spread {
+    fn from(self) -> V {
+        match self {
+            Spread::Lane { from, .. } | Spread::Backwards(from) => from,
+        }
+    }
 }
 
 impl Zeros {
@@ -357,7 +370,7 @@ impl Emitter<'_> {
         self.zeros.same = self.zeros.same.filter(same);
         let kept = |(state, _): &([V; 2], [u32; 2])| !state.contains(&register);
         self.zeros.rounds = self.zeros.rounds.filter(kept);
-        let kept = |(spread, _): &(Spread, u32)| spread.from != register;
+        let kept = |(spread, _): &(Spread, u32)| spread.from() != register;
         self.zeros.spread = self.zeros.spread.filter(kept);
         self.zeros.numbers[usize::from(register.0)] = 0;
         self.zeros.from_32 &= !bit;

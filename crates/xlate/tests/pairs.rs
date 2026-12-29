@@ -151,6 +151,84 @@ fn rounds(random: &mut Random) -> Vec<u32> {
     program
 }
 
+/// Four times four rounds of SHA-1 as code has them, mostly with the right registers: the sum of words and constant, SHA1H of the
+/// state, the rounds, and the words to come, in some order.
+fn rounds_of_sha1(random: &mut Random) -> Vec<u32> {
+    let mut program = Vec::new();
+    for step in 0..4 {
+        let mut register = |usual: u32| match random.below(24) {
+            0 => random.register(),
+            _ => usual,
+        };
+        // E changes between two registers.
+        let (e, next) = if step % 2 == 0 { (1, 2) } else { (2, 1) };
+        let [abcd, old, e, next, sum, words] = [0, 0, e, next, 3, 17].map(&mut register);
+        let last = register(30);
+        let rounds = [0x5e00_0000, 0x5e00_1000, 0x5e00_2000][random.below(3) as usize];
+        let mut of_state = [
+            0x5e28_0800 | old << 5 | next,
+            rounds | sum << 16 | e << 5 | abcd,
+        ];
+        if random.below(4) == 0 {
+            of_state.reverse();
+        }
+        // ADD, SHA1SU0, SHA1SU1
+        let of_words = [
+            0x4ea0_8400 | last << 16 | words << 5 | sum,
+            0x5e00_3000 | last << 16 | sum << 5 | words,
+            0x5e28_1800 | last << 5 | words,
+        ];
+        for one in of_state {
+            program.push(one);
+            for _ in 0..random.below(3) {
+                program.push(of_words[random.below(3) as usize]);
+            }
+        }
+    }
+    program
+}
+
+/// Rounds of AES of two or three blocks in turns, mostly with the right registers, and the sum behind the last ones.
+fn rounds_of_aes(random: &mut Random) -> Vec<u32> {
+    // AESE and AESMC, AESD and AESIMC, EOR
+    let [round, mix] =
+        [[0x4e28_4800, 0x4e28_6800], [0x4e28_5800, 0x4e28_7800]][random.below(2) as usize];
+    let eor = 0x6e20_1c00;
+    let mut program = Vec::new();
+    let blocks = 2 + random.below(2) as usize;
+    let rounds = 1 + random.below(4);
+    for at in 0..=rounds {
+        for block in &[0, 1, 17][..blocks] {
+            let mut register = |usual: u32| match random.below(32) {
+                0 => random.register(),
+                _ => usual,
+            };
+            let block = register(*block);
+            let key = register([2, 3, 30][at as usize % 3]);
+            if at == rounds {
+                let [to, from] = [block; 2].map(&mut register);
+                let (n, m) = if random.below(2) == 0 {
+                    (from, key)
+                } else {
+                    (key, from)
+                };
+                program.push(eor | m << 16 | n << 5 | to);
+                continue;
+            }
+            program.push(round | key << 5 | block);
+            // The last round has no mixing.
+            if at + 1 != rounds || random.below(8) == 0 {
+                program.push(mix | block << 5 | block);
+            }
+        }
+        if random.below(12) == 0 {
+            let [d, n, m] = [0; 3].map(|_| random.register());
+            program.push(eor | m << 16 | n << 5 | d);
+        }
+    }
+    program
+}
+
 /// Instructions of SHA-1 and SHA-256 between loads and stores of two registers each. On an x86 CPU those are of
 /// 256 bits, and what clears the upper halves for the CPU's own instructions comes between.
 fn hashes_between_pairs(random: &mut Random) -> Vec<u32> {
@@ -442,6 +520,20 @@ fn rounds_of_sha256_do_together_what_they_do_alone() {
 }
 
 #[test]
+fn rounds_of_sha1_do_together_what_they_do_alone() {
+    // They stay instructions of their own, but leave each other something in a scratch register.
+    compare_many(rounds_of_sha1, 750, Features::default()).unwrap();
+    if is_x86_feature_detected!("sha") {
+        compare_many(rounds_of_sha1, 1_500, Features::SHA).unwrap();
+    }
+}
+
+#[test]
+fn rounds_of_aes_do_together_what_they_do_alone() {
+    together_as_alone(rounds_of_aes, 3_000, Features::default()).unwrap();
+}
+
+#[test]
 fn hashes_between_pairs_do_what_they_do_alone_wherever_they_are_disturbed() {
     hashes_between_pairs_as_alone(Features::default()).unwrap();
     if is_x86_feature_detected!("sha") {
@@ -480,12 +572,25 @@ fn hashes_between_pairs_as_alone(features: Features) -> Result<(), Error> {
     Ok(())
 }
 
-/// Compares many such programs, for a host with these features and one with AVX-512 too.
+/// Compares many such programs, most of which have instructions that are done together.
 fn together_as_alone(
     program: fn(&mut Random) -> Vec<u32>,
     programs: u32,
     least: Features,
 ) -> Result<(), Error> {
+    let taken_in = compare_many(program, programs, least)?;
+    assert!(taken_in > programs / 2, "{taken_in}");
+    Ok(())
+}
+
+/// Compares such programs, for a host with these features and one with AVX-512 too, and says how many instructions at least became a
+/// part of the one before.
+fn compare_many(
+    program: fn(&mut Random) -> Vec<u32>,
+    programs: u32,
+    least: Features,
+) -> Result<u32, Error> {
+    let mut taken_in = u32::MAX;
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let wide = is_x86_feature_detected!("avx512vbmi2") && is_x86_feature_detected!("avx512vl");
     // A process has room for one tester at a time.
@@ -548,10 +653,9 @@ fn together_as_alone(
                 }
             }
         }
-        let taken_in = TAKEN_IN.load(Ordering::Relaxed);
-        assert!(taken_in > programs / 2, "{taken_in}");
+        taken_in = taken_in.min(TAKEN_IN.load(Ordering::Relaxed));
     }
-    Ok(())
+    Ok(taken_in)
 }
 
 #[test]

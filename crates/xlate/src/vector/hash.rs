@@ -6,12 +6,14 @@
 
 use a64::{Crypto2Op, Crypto3Op, Crypto4Op, Inst, Lanes, Size, V, V3LongOp, V3Op};
 
-use crate::asm::{Alu, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Vm, Vop, Width, Xmm};
+use crate::asm::{Alu, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Vm, Width, Xmm};
 use crate::emit::{Done, Emitter, Uncovered};
 use crate::memory::above;
 use crate::vop::*;
 
-use super::{ByImmediate, PSLL, PSRL, SLLD, SLLDQ, SLLQ, SRLD, SRLDQ, SRLQ, of, shuffle, splat};
+use super::{
+    ByImmediate, PSLL, PSRL, SLLD, SLLDQ, SLLQ, SRLD, SRLDQ, SRLQ, Spread, of, shuffle, splat,
+};
 
 const RORD: ByImmediate = ByImmediate(VPRORD_0, 0);
 const RORQ: ByImmediate = ByImmediate(VPRORQ_0, 0);
@@ -21,6 +23,8 @@ const ROLQ: ByImmediate = ByImmediate(VPROLQ_1, 1);
 /// SHA's instructions: the map, and the opcode in it.
 type Sha = (u8, u8);
 const SHA1RNDS4: Sha = (0x3a, 0xcc);
+const SHA1NEXTE: Sha = (0x38, 0xc8);
+const SHA1MSG2: Sha = (0x38, 0xca);
 /// It reads `xmm0` too.
 const SHA256RNDS2: Sha = (0x38, 0xcb);
 const SHA256MSG1: Sha = (0x38, 0xcc);
@@ -176,27 +180,15 @@ impl Emitter<'_> {
 
     // ------------------------------------------------------------------ AES, and two operands
 
-    /// One of x86's rounds with ARM's place for the key, which is before it.
-    fn aes_round(&mut self, op: Vop, d: V, n: V) {
-        let [t0, ..] = self.vector_scratch();
-        let to = self.vector_dest(d, t0);
-        let (a, b) = self.vector_either(d, n, t0);
-        self.asm.vector(VPXOR, t0, a, b);
-        let zero = self.asm.constant(0);
-        // The mixing of columns that follows all rounds but the last is a part of x86's round.
-        let op = match self.next() {
-            Some(Inst::Crypto2 { op: mix, vd, vn }) if vd == d && vn == d => match (op, mix) {
-                (VAESENCLAST, Crypto2Op::Aesmc) => VAESENC,
-                (VAESDECLAST, Crypto2Op::Aesimc) => VAESDEC,
-                _ => op,
-            },
-            _ => op,
-        };
-        if op == VAESENC || op == VAESDEC {
-            self.fuse();
+    /// The second scratch register, with the four words of this one the other way round.
+    fn backwards(&mut self, from: V) -> Xmm {
+        let [_, t1, _] = self.vector_scratch();
+        if !self.vector_has_spread(Spread::Backwards(from)) {
+            let words = self.vector_operand(from);
+            self.vector1_imm(VPSHUFD, t1, words, BACKWARDS);
+            self.vector_spread_is(Spread::Backwards(from));
         }
-        self.asm.vector(op, to, t0, zero);
-        self.vector_write(d, to);
+        t1
     }
 
     fn hash_of_two(&mut self, op: Crypto2Op, d: V, n: V) -> Done {
@@ -204,8 +196,7 @@ impl Emitter<'_> {
         let [t0, t1, t2] = self.vector_scratch();
         let to = self.vector_dest(d, t0);
         match op {
-            Aese => self.aes_round(VAESENCLAST, d, n),
-            Aesd => self.aes_round(VAESDECLAST, d, n),
+            Aese | Aesd => return self.rounds_of_aes(&Inst::Crypto2 { op, vd: d, vn: n }),
             Aesmc => {
                 // The last round of decryption undoes all but the mixing of a round of encryption.
                 let from = self.vector_read(n, t0);
@@ -220,6 +211,16 @@ impl Emitter<'_> {
                 self.vector1(VAESIMC, to, from);
                 self.vector_write(d, to);
             }
+            Sha1h if self.plan.features.has(state::Features::SHA) => {
+                // x86's adds the first word, rotated, to the last of four, which here are zeros. That word is of a state which the
+                // instruction before this one or behind it has the other way round too.
+                let state = self.backwards(n);
+                self.vector_set(t2, 0);
+                self.asm.vector_copy(t0, state);
+                self.sha(SHA1NEXTE, t0, t2);
+                self.vector_shift(SRLDQ, to, t0, 12);
+                self.vector_write_low(d, Size::S, to);
+            }
             Sha1h => {
                 match self.vector_operand(n) {
                     Vm::Mem(slot) => self.asm.rorx(Width::B32, RAX, slot, 2),
@@ -233,6 +234,14 @@ impl Emitter<'_> {
                 self.asm
                     .vector_from(VMOVD, Width::B32, to, Xmm(0), Rm::Reg(RAX));
                 self.vector_write_low(d, Size::S, to);
+            }
+            Sha1su1 if self.plan.features.has(state::Features::SHA) => {
+                let (words, last) = (self.vector_operand(d), self.vector_operand(n));
+                self.vector1_imm(VPSHUFD, t0, words, BACKWARDS);
+                self.vector1_imm(VPSHUFD, t2, last, BACKWARDS);
+                self.sha(SHA1MSG2, t0, t2);
+                self.vector1_imm(VPSHUFD, to, t0, BACKWARDS);
+                self.vector_write(d, to);
             }
             Sha1su1 => {
                 // d ^ n >> 32, each word rotated by 1; the last word also gets the first one's result,
@@ -372,17 +381,21 @@ impl Emitter<'_> {
                 // x86 has the words the other way round, adds the constant itself, and takes E with the
                 // first word.
                 let words = self.vector_operand(m);
-                self.vector1_imm(VPSHUFD, t1, words, BACKWARDS);
+                self.vector1_imm(VPSHUFD, t0, words, BACKWARDS);
                 let key = self.asm.constant(splat(Size::S, key));
-                self.asm.vector(VPSUBD, t1, t1, key);
+                self.asm.vector(VPSUBD, t0, t0, key);
                 let e = self.vector_read(n, t2);
                 self.vector_shift(SLLDQ, t2, e, 12);
-                self.asm.vector(VPADDD, t1, t1, t2);
-                let abcd = self.vector_operand(d);
-                self.vector1_imm(VPSHUFD, t0, abcd, BACKWARDS);
+                self.asm.vector(VPADDD, t0, t0, t2);
+                let state = self.backwards(d);
                 let (map, opcode) = SHA1RNDS4;
-                self.sha_with(map, opcode, t0, t1, Some(function));
-                self.vector1_imm(VPSHUFD, to, t0, BACKWARDS);
+                self.sha_with(map, opcode, state, t0, Some(function));
+                let to = self.vector_dest(d, t0);
+                self.vector1_imm(VPSHUFD, to, state, BACKWARDS);
+                self.vector_write(d, to);
+                // The next four rounds begin with it, and need not wait for it to be turned round twice.
+                self.vector_spread_is(Spread::Backwards(d));
+                return Ok(());
             }
             Sha256h | Sha256h2 if sha => {
                 let (abcd, efgh) = if op == Sha256h { (d, n) } else { (n, d) };
