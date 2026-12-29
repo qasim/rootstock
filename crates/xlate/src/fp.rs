@@ -31,11 +31,13 @@ mod halves;
 mod lanes;
 mod products;
 
-use a64::{Cond, Fp1Op, Fp2Op, Fp3Op, Inst, Lanes, Reg, Round, Size, V, V3Op, decode};
+use a64::{
+    Cond, Fp1Op, Fp2Op, Fp3Op, Inst, Lanes, Reg, Round, Size, V, V2Op, V3Op, VAcrossOp, decode,
+};
 use state::Flags;
 use unit::Ctx;
 
-use crate::asm::{Alu, Cc, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Vm, Vop, Width, Xmm};
+use crate::asm::{Alu, Cc, Count, Gpr, Mem, RAX, RCX, RDX, Rm, Shift, Vm, Vop, Width, Xmm};
 use crate::emit::{Done, Emitter, Form, Test, Uncovered};
 use crate::vector::number_bits;
 use crate::vop::*;
@@ -114,7 +116,11 @@ impl Emitter<'_> {
             } => self.float_to_general(size, top, rd, vn),
             Inst::FmovFromGp {
                 size, top, vd, rn, ..
-            } => self.general_to_float(size, top, vd, rn),
+            } => {
+                if top || !self.count_ones(size, vd, rn) {
+                    self.general_to_float(size, top, vd, rn);
+                }
+            }
             Inst::FmovImm { size, vd, bits } => {
                 let to = self.vector_dest(vd, self.vector_scratch()[0]);
                 let bits = self.asm.constant(bits.into());
@@ -406,6 +412,52 @@ impl Emitter<'_> {
             }
         }
         self.vector_write_low(vd, size, to);
+    }
+
+    /// FMOV, CNT, ADDV or UADDLV, and FMOV back: how code counts the ones of a general register, as few of ARM's CPUs do that by one
+    /// instruction. The CPU's does. Each of them writes over what the one before has made. False, and nothing is done, if that is not
+    /// what comes.
+    fn count_ones(&mut self, size: Size, v: V, rn: Reg) -> bool {
+        let counted = matches!(
+            self.next(),
+            Some(Inst::V2 { op: V2Op::Cnt, lanes: Lanes::Low, vd, vn, .. }) if (vd, vn) == (v, v)
+        );
+        let sum = counted.then(|| self.ahead(1)).flatten();
+        let added = matches!(
+            sum,
+            Some((Inst::VAcross { op: VAcrossOp::Addv | VAcrossOp::Uaddlv, esz: Size::B, q: false, vd, vn }, _))
+                if (vd, vn) == (v, v)
+        );
+        let back = added.then(|| self.ahead(2)).flatten();
+        let Some((
+            Inst::FmovToGp {
+                size: Size::S | Size::D,
+                top: false,
+                rd,
+                vn,
+                ..
+            },
+            _,
+        )) = back
+        else {
+            return false;
+        };
+        if vn != v || rn == Reg::ZR || size == Size::H {
+            return false;
+        }
+        for _ in 0..3 {
+            self.fuse();
+        }
+        let from = self.operand(rn, RAX);
+        let to = self.dest(rd, RAX);
+        self.asm
+            .count(width(size == Size::D), Count::Ones, to, from);
+        let [t, ..] = self.vector_scratch();
+        let vector = self.vector_dest(v, t);
+        self.asm.vector_from(VMOVD, Width::B32, vector, Xmm(0), to);
+        self.vector_write_low(v, Size::S, vector);
+        self.write(rd, to);
+        true
     }
 
     fn select_float(&mut self, size: Size, vd: V, vn: V, vm: V, cond: Cond) {

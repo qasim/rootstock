@@ -1408,3 +1408,81 @@ fn lanes_become_integers_without_help() {
         }
     }
 }
+
+/// As compilers count the ones of a general register. With another register anywhere it is no such count.
+#[test]
+fn a_count_of_ones_is_that_of_all_its_steps() {
+    // fmov d or s, x or w; cnt v.8b; addv or uaddlv; fmov w or x, s or d.
+    let into = [0x9e67_0000_u32, 0x1e27_0000];
+    let sums = [0x0e31_b800, 0x2e30_3800];
+    let back = [0x1e26_0000, 0x9e66_0000];
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    for features in [Features::default(), run_user::features()] {
+        let mut tester = tester(features).unwrap();
+        for kinds in 0..8 {
+            let [into, sum, back] = [into[kinds & 1], sums[kinds >> 1 & 1], back[kinds >> 2]];
+            for ([v, c, a, b], [from, to]) in [
+                ([0, 0, 0, 0], [3, 3]),
+                ([1, 1, 1, 1], [3, 4]),
+                ([30, 30, 30, 30], [29, 28]),
+                ([2, 2, 2, 2], [31, 5]),
+                ([2, 2, 2, 2], [5, 31]),
+                ([1, 2, 2, 2], [3, 4]),
+                ([1, 1, 2, 2], [3, 4]),
+                ([1, 1, 1, 2], [3, 4]),
+            ] {
+                let words = [
+                    into | from << 5 | v,
+                    0x0e20_5800 | v << 5 | c,
+                    sum | c << 5 | a,
+                    back | b << 5 | to,
+                ];
+                for number in [0, 1, !0, 1 << 63, 0x8000_0001, 0x1234_5678_9abc_def0] {
+                    let mut before = State {
+                        x: [number; 31],
+                        sp: 0,
+                        pc: CODE_AT,
+                        nzcv: 0x6000_0000,
+                        v: [!0; 32],
+                        fpcr: 0,
+                        fpsr: 0,
+                    };
+                    before.v[2] = 0x0102_0304_0506_0708;
+                    let mut after = State {
+                        pc: CODE_AT + 16,
+                        ..before
+                    };
+                    let of_64 = kinds & 1 == 0;
+                    let given = if from == 31 { 0 } else { number };
+                    after.v[v as usize] = if of_64 { given } else { given & 0xffff_ffff }.into();
+                    let bytes = after.v[v as usize].to_le_bytes();
+                    let counts = bytes.map(|byte| byte.count_ones() as u8);
+                    after.v[c as usize] = u128::from_le_bytes(counts) & u128::from(u64::MAX);
+                    let bytes = after.v[c as usize].to_le_bytes();
+                    let sum = bytes[..8].iter().map(|&byte| u64::from(byte)).sum::<u64>();
+                    // Each has counted ones: ADDV loses nothing in its 8 bits.
+                    after.v[a as usize] = if kinds >> 1 & 1 == 0 { sum & 0xff } else { sum }.into();
+                    if let Some(x) = after.x.get_mut(to as usize) {
+                        let all = after.v[b as usize] as u64;
+                        *x = if kinds >> 2 == 0 {
+                            all & 0xffff_ffff
+                        } else {
+                            all
+                        };
+                    }
+                    let mut now = before;
+                    let mut memory = Window {
+                        at: WINDOW_AT,
+                        bytes: &mut window,
+                    };
+                    let outcome = tester.run(&words, &mut now, &mut memory);
+                    assert_eq!(
+                        (outcome, now),
+                        (Outcome::Done, after),
+                        "{words:x?} of {number:x}"
+                    );
+                }
+            }
+        }
+    }
+}
