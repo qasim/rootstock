@@ -2393,8 +2393,12 @@ fn no_store_goes_by_the_value_where_something_is_left_of_a_load_in_between() {
                 let place = |stored: &Stored| CODE_AT + 4 * (*at as u64 + stored.held.pc as u64);
                 let exact: Vec<bool> = (seen.stored.iter())
                     .map(|stored| {
-                        slow.next_if(|its| **its == (place(stored), stored.at, stored.value))
-                            .is_some()
+                        let place = (place(stored), stored.at, stored.value);
+                        slow.next_if(|its| {
+                            // X30 says where the code is, and flags that nobody reads need not be there.
+                            its.place == place && its.x[..30] == stored.held.x[..30]
+                        })
+                        .is_some()
                     })
                     .collect();
                 let say = |what: &str| {
