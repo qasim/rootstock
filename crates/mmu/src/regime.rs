@@ -86,7 +86,7 @@ impl fmt::Display for Refused {
         match *self {
             Refused::Width { half, bits } => {
                 let whose = if half == 0 { " for its programs" } else { "" };
-                let offered = widths(half);
+                let offered = widths(half, false);
                 write!(to, "this kernel uses {bits} bits of address{whose}, and ")?;
                 if bits < *offered.start() {
                     write!(to, "ARM's least is {}", offered.start())
@@ -113,9 +113,9 @@ impl fmt::Display for Refused {
 /// How many bits an address of this half may have.
 ///
 /// The architecture has 25 to 48; x86-64's halves have 47. The low half may have the 48th:
-/// Linux gives its map of physical addresses all bits, and what lies up there is done by hand.
-fn widths(half: u8) -> RangeInclusive<u32> {
-    25..=if half == 0 { 48 } else { 47 }
+/// Linux gives its map of physical addresses all bits, and what lies up there is done by hand. In a wide machine both have it.
+fn widths(half: u8, wide: bool) -> RangeInclusive<u32> {
+    25..=if half == 0 || wide { 48 } else { 47 }
 }
 
 fn field(value: u64, at: u32, len: u32) -> u64 {
@@ -183,8 +183,8 @@ impl Regime {
         };
         // For each half: its number, granule, register, and where TCR keeps its size, EPD, TBI,
         // HPD, TBID and E0PD.
-        regime.low = half(0, low, r.ttbr0, r.tcr, [0, 7, 37, 41, 51, 55])?;
-        regime.high = half(1, high, r.ttbr1, r.tcr, [16, 23, 38, 42, 52, 56])?;
+        regime.low = half(0, r.wide, low, r.ttbr0, r.tcr, [0, 7, 37, 41, 51, 55])?;
+        regime.high = half(1, r.wide, high, r.ttbr1, r.tcr, [16, 23, 38, 42, 52, 56])?;
         Ok(regime)
     }
 
@@ -230,6 +230,7 @@ impl Regime {
 
 fn half(
     number: u8,
+    wide: bool,
     granule: Option<Granule>,
     ttbr: u64,
     tcr: u64,
@@ -241,7 +242,7 @@ fn half(
     }
     let granule = granule.ok_or(Refused::Granule)?;
     let bits = 64 - field(tcr, size, 6) as u32;
-    if !widths(number).contains(&bits) {
+    if !widths(number, wide).contains(&bits) {
         return Err(Refused::Width { half: number, bits });
     }
     let first = 3 - (bits - granule.bits() - 1) / granule.stride();

@@ -430,6 +430,7 @@ fn space_of(asid: u16, ttbr0: u64, ttbr1: u64) -> Space {
         ttbr1,
         mair: 0x04ff,
         pa_bits: PA_BITS,
+        wide: false,
     };
     Space {
         key: Key { asid, table: ttbr0 },

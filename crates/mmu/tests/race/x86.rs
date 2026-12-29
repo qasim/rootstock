@@ -12,6 +12,7 @@
 //! - A TLB with two entries for an address uses either.
 //! - An interrupt arrives late, and a CPU may stand still for a long time, as the host may stop it.
 use crate::arm::{Guest, Use};
+use el1::wide;
 use mmu::{Hardware, Shape, Tables};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -161,6 +162,8 @@ const LIMIT: u64 = 400_000;
 pub(crate) const RESERVED: (usize, u64) = (300, 0x7777_7000 | 3);
 
 pub(crate) struct World {
+    /// Something is added to each of the ARM system's addresses: docs/interfaces.md, section 8.
+    pub(crate) wide: bool,
     pub(crate) random: Random,
     pub(crate) rates: Rates,
     pub(crate) broken: Broken,
@@ -246,6 +249,7 @@ impl Machine {
         Machine {
             turns: (0..shape.cpus).map(|_| Condvar::new()).collect(),
             world: Mutex::new(World {
+                wide: false,
                 forwards: random.one_in(2),
                 random,
                 rates,
@@ -373,7 +377,9 @@ impl World {
         }
         if self.random.one_in(self.rates.speculate) {
             let va = self.guest.any_place(&mut self.random);
-            self.load_translation(cpu, va);
+            if let Some(at) = self.place_of(va, va >> 63 == 0) {
+                self.load_translation(cpu, at);
+            }
         }
     }
 
@@ -509,6 +515,16 @@ impl World {
         }
     }
 
+    /// Where the CPU has an ARM address, for an access with the rights of EL0 or of EL1.
+    fn place_of(&self, va: u64, user: bool) -> Option<u64> {
+        if !self.wide {
+            return Some(va);
+        }
+        let at = va.wrapping_add(if user { wide::EL0 } else { wide::EL1 });
+        let bits = at.cast_signed() >> 47;
+        (bits == 0 || bits == -1).then_some(at)
+    }
+
     /// The CPU walks its tables for `va` by itself. Whether there is a translation, which the TLB has then.
     pub(crate) fn load_translation(&mut self, cpu: usize, va: u64) -> bool {
         let Some(root) = self.cpus[cpu].root else {
@@ -614,6 +630,8 @@ impl World {
         user: bool,
         ac: bool,
     ) -> Option<u64> {
+        // Units open the pages of programs for nothing else.
+        let va = self.place_of(va, user || ac && va >> 63 == 0)?;
         if self.random.one_in(self.rates.speculate) {
             self.load_translation(cpu, va);
         }
@@ -770,6 +788,9 @@ impl Hardware for On<'_> {
         let mut w = self.own_step();
         w.note(|| format!("cpu {}: forget {va:#x}", self.cpu));
         w.barrier(self.cpu);
+        let Some(va) = w.place_of(va, va >> 63 == 0) else {
+            return;
+        };
         if w.broken != Broken::Forget {
             let c = &mut w.cpus[self.cpu];
             c.tlb

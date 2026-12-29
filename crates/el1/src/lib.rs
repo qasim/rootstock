@@ -87,6 +87,7 @@ pub use place::{Place, stack_pointers};
 pub use registers::{Effect, INTEL_FLAGS, Plain, Refused, Why, paging, plain, read, unmet, write};
 
 pub use shown::{Lacks, SHOWN, Shown};
+pub use state::wide;
 
 use gic::Gic;
 

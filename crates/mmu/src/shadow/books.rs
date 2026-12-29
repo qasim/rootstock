@@ -87,8 +87,11 @@ impl Shadow {
                     for index in line * LINE..(line + 1) * LINE {
                         let entry = load(self.word(table, index));
                         // A set's root has copies of what the high half has.
-                        let is_others = level == TOP && (index >= WORDS / 2) != whose.is_none();
+                        let is_others = level == TOP
+                            && self.wide.is_none()
+                            && (index >= WORDS / 2) != whose.is_none();
                         let is_reserved = level == TOP
+                            && self.wide.is_none()
                             && self.reserved.is_some_and(|(reserved, _)| index == reserved);
                         if is_others || is_reserved || entry & PRESENT == 0 || entry & LARGE != 0 {
                             continue;
@@ -144,6 +147,9 @@ impl Shadow {
         for (n, set) in self.sets.iter().enumerate() {
             if let Some(key) = set.key {
                 owners.add(set.root as u64, Whose::Root(Some(n)))?;
+                if let Some(top) = self.top(n) {
+                    owners.add(top as u64, Whose::Root(Some(n)))?;
+                }
                 holders[usize::from(key.asid) % GROUPS] |= 1 << n;
             } else if set.frames != NONE {
                 return Err(format!("set {n} is nobody's and has frames"));

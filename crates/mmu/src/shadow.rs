@@ -66,12 +66,14 @@ mod copies;
 mod origins;
 mod places;
 mod watch;
+mod wide;
 
 use copies::Copies;
 use origins::Origins;
 use places::{Parts, Places};
 pub use watch::unwritten;
 use watch::{Compared, Watch};
+use wide::Wide;
 
 /// The machine around the tables: words of memory that all vCPUs see, and this vCPU's TLB. The
 /// words are read and written at once, and in the order x86 gives ordinary moves.
@@ -91,7 +93,7 @@ pub trait Hardware: Tables {
 
     // Each of the four below is a full barrier, as INVLPG and a write of CR3 or CR4 are.
 
-    /// Forgets the TLB's entry for `va` in the tables in use, whatever its size, and a global one under
+    /// Forgets the TLB's entry for the ARM address `va` in the tables in use, whatever its size, and a global one under
     /// every tag; and what the CPU remembers of the tables above it.
     fn forget(&self, va: u64);
     /// Forgets all but global entries of the tables in use, and what the CPU remembers of the tables.
@@ -168,9 +170,6 @@ const LOOKS: usize = 3;
 /// So many of a vCPU's frames the high half always leaves to programs, or half of all if that is less: 2 GiB of pages of theirs. Those that
 /// sleep fill whatever there is, so it is no loss if they have little more.
 const LOW_FRAMES: usize = 1024;
-/// The first and the last address of each half.
-const LOW: (u64, u64) = (0, (1 << HALF_BITS) - 1);
-const HIGH: (u64, u64) = (!0 << HALF_BITS, !0);
 /// The low half is told apart by pieces of 32 MiB, and those 128 GiB from each other count as one.
 const PIECES: usize = 4096;
 const PIECE_BITS: u32 = 25;
@@ -459,16 +458,33 @@ fn last_table(leaf: &Leaf, of: u64) -> Option<u64> {
     (leaf.bits == 14 && of != 0).then_some(of & ADDRESS)
 }
 
-/// The first and last address of a range within the half it begins in. Beyond the half's end there is
-/// nothing, and the same bits of an address name an entry of the tables again.
-fn within_half(va: u64, len: u64) -> Option<(u64, u64)> {
-    let last = va.saturating_add(len.checked_sub(1)?);
-    let (first, last) = if is_high(va) {
-        (va.max(!0 << HALF_BITS), last)
-    } else {
-        (va, last.min((1 << HALF_BITS) - 1))
-    };
-    (first <= last).then_some((first, last))
+/// The two halves of the ARM system's addresses, by how many bits each has here.
+#[derive(Clone, Copy, Debug)]
+struct Halves {
+    bits: u32,
+}
+
+impl Halves {
+    /// The first and the last address of the low one.
+    const fn low(self) -> (u64, u64) {
+        (0, (1 << self.bits) - 1)
+    }
+
+    const fn high(self) -> (u64, u64) {
+        (!0 << self.bits, !0)
+    }
+
+    /// The first and last address of a range within the half it begins in. Beyond the half's end there is
+    /// nothing, and the same bits of an address name an entry of the tables again.
+    fn within(self, va: u64, len: u64) -> Option<(u64, u64)> {
+        let last = va.saturating_add(len.checked_sub(1)?);
+        let (first, last) = if is_high(va) {
+            (va.max(self.high().0), last)
+        } else {
+            (va, last.min(self.low().1))
+        };
+        (first <= last).then_some((first, last))
+    }
 }
 
 /// The pieces that a part of the low half touches.
@@ -564,6 +580,9 @@ pub struct Shadow {
     /// The last walks to pages of devices, each at a place that its address gives it: an access of one is done by hand each time,
     /// and a driver does many of the same page.
     devices: Box<[Option<Known>; DEVICES]>,
+    halves: Halves,
+    /// What only a wide machine has.
+    wide: Option<Box<Wide>>,
 }
 
 const _: () = assert!(size_of::<Shadow>() <= 1536);
@@ -614,7 +633,7 @@ impl Shadow {
     ) -> Shadow {
         assert!(shape.frames >= 16 && (2..=SETS).contains(&shape.sets) && shape.log > 0);
         assert!(shape.cpus <= u64::BITS as usize && cpu < shape.cpus);
-        assert!(reserved.is_none_or(|(index, _)| (WORDS / 2..WORDS).contains(&index)));
+        assert!(reserved.is_none_or(|(index, _)| index < WORDS));
         let empty = Set {
             key: None,
             root: 0,
@@ -663,6 +682,8 @@ impl Shadow {
             parts: (0..shape.sets).map(|_| Parts::of_a_set()).collect(),
             paths: [None; 2],
             devices: many(None),
+            halves: Halves { bits: HALF_BITS },
+            wide: None,
         };
         for frame in (1..shape.frames).rev() {
             s.release(h, frame);
@@ -741,7 +762,9 @@ impl Shadow {
 
     /// Gives the high half that all sets share its entry that is not the ARM system's.
     fn reserve<H: Hardware>(&self, h: &H) {
-        if let Some((index, value)) = self.reserved {
+        if let Some((index, value)) = self.reserved
+            && self.wide.is_none()
+        {
             self.put(h, self.high_root, index, value);
         }
     }
@@ -809,7 +832,11 @@ impl Shadow {
     /// Takes everything out of a set's low half. The TLB is the caller's to see to.
     fn empty<H: Hardware>(&mut self, h: &H, set: usize) {
         let root = self.sets[set].root;
-        self.clear(h, root, !UPPER);
+        if self.wide.is_some() {
+            self.empty_wide(h, set);
+        } else {
+            self.clear(h, root, !UPPER);
+        }
         self.watch.dropped(Some(set));
         let list = core::mem::replace(&mut self.sets[set].frames, NONE);
         self.sets[set].spare = NONE;
@@ -841,6 +868,11 @@ impl Shadow {
 
     /// Gives a root the high half's present entries.
     fn renew_high<H: Hardware>(&mut self, h: &H, set: usize) {
+        if self.wide.is_some() {
+            self.renew_top(h, set);
+            self.sets[set].high = self.high_time;
+            return;
+        }
         let root = self.sets[set].root;
         let new = h.load(self.filled(self.high_root)) & UPPER;
         let old = h.load(self.filled(root));
@@ -874,8 +906,8 @@ impl Shadow {
             return;
         }
         let (root, part, key) = match set {
-            Some(set) => (self.sets[set].root, LOW, self.sets[set].key),
-            None => (self.high_root, HIGH, None),
+            Some(set) => (self.sets[set].root, self.halves.low(), self.sets[set].key),
+            None => (self.high_root, self.halves.high(), None),
         };
         if key.is_none() && set.is_some() {
             return;
@@ -914,6 +946,9 @@ impl Shadow {
     fn discard<H: Hardware>(&mut self, h: &H, set: usize) {
         self.empty(h, set);
         self.release(h, self.sets[set].root);
+        if let Some(top) = self.top(set) {
+            self.release(h, top);
+        }
         if let Some(key) = self.sets[set].key.take() {
             self.holders[usize::from(key.asid) % GROUPS] &= !(1 << set);
         }
@@ -1002,9 +1037,19 @@ impl Shadow {
                     Err(NoFrame) => self.make_room(h)?,
                 }
             };
+            if self.wide.is_some() {
+                let top = loop {
+                    match self.take(h) {
+                        Ok(top) => break top,
+                        Err(NoFrame) => self.make_room(h)?,
+                    }
+                };
+                self.set_top(place, top);
+            }
             let new = &mut self.sets[place];
             (new.key, new.root, new.frames, new.high) = (Some(key), root, NONE, 0);
-            (new.closed, new.kernels) = (false, false);
+            // The kernel's own pages of the low half are done by hand in a wide machine.
+            (new.closed, new.kernels) = (self.wide.is_some(), false);
             new.followed = self.for_all_count;
             self.parts[place].begin(regime.low);
             self.holders[usize::from(key.asid) % GROUPS] |= 1 << place;
@@ -1042,7 +1087,8 @@ impl Shadow {
         self.sets[set].stale = false;
         // A full barrier too: whoever still finds the old tables in use, and so doesn't ask, has its `TLBI` in
         // the log by the time that is looked into below. No ARM code runs before that.
-        h.use_tables(self.physical(h, self.sets[set].root), set as u16 + 1, keep);
+        let top = self.top(set).unwrap_or(self.sets[set].root);
+        h.use_tables(self.physical(h, top), set as u16 + 1, keep);
         self.answer(h);
         Ok(())
     }
@@ -1052,7 +1098,7 @@ impl Shadow {
     /// [`Shadow::close`] alone.
     pub fn low_end(&self) -> u64 {
         if self.sets[self.now].closed {
-            1 << HALF_BITS
+            self.halves.low().1 + 1
         } else {
             0
         }
@@ -1102,7 +1148,7 @@ impl Shadow {
 
     /// Whether a page of the low half that ARM calls global may touch a range of it.
     fn has_globals(&self, va: u64, len: u64) -> bool {
-        within_half(va, len).is_some_and(|part| {
+        self.halves.within(va, len).is_some_and(|part| {
             pieces(part).any(|piece| self.globals[piece / 64] >> (piece % 64) & 1 != 0)
         })
     }
@@ -1130,8 +1176,8 @@ impl Shadow {
             self.watch_again(h, regime);
         }
         let (low, high) = match op {
-            Op::All | Op::Space(_) => (Some(LOW), Some(HIGH)),
-            Op::Range { va, len, .. } => match within_half(va, len) {
+            Op::All | Op::Space(_) => (Some(self.halves.low()), Some(self.halves.high())),
+            Op::Range { va, len, .. } => match self.halves.within(va, len) {
                 Some(part) if is_high(va) => (None, Some(part)),
                 part => (part, None),
             },
@@ -1171,7 +1217,7 @@ impl Shadow {
         part: (u64, u64),
         loaded: bool,
     ) -> bool {
-        if part == LOW {
+        if part == self.halves.low() {
             self.compare_set(h, regime, set, loaded)
         } else {
             self.compare(h, regime, Some(set), part, (loaded, What::All))
@@ -1433,8 +1479,13 @@ impl Shadow {
             Op::All => true,
             Op::Space(of) => of == asid,
             Op::Range { asid: of, va, len } => {
-                let Some((va, last)) = within_half(va, len) else {
+                let Some((va, last)) = self.halves.within(va, len) else {
                     return false;
+                };
+                let root = if self.wide.is_some() && is_high(va) {
+                    self.high_root
+                } else {
+                    root
                 };
                 let mut held = false;
                 let here = of.is_none_or(|of| of == asid);
@@ -1510,7 +1561,7 @@ impl Shadow {
         } = *op
             && !is_high(va)
             && self.has_globals(va, len)
-            && let Some(part) = within_half(va, len)
+            && let Some(part) = self.halves.within(va, len)
         {
             self.apply_for_one(h, op, asid, part);
             return;
@@ -1628,7 +1679,7 @@ impl Shadow {
         here: bool,
         loaded: bool,
     ) -> bool {
-        let Some(part) = within_half(va, len) else {
+        let Some(part) = self.halves.within(va, len) else {
             return false;
         };
         let goes = |entry, _| here || entry & ARM_GLOBAL != 0;
@@ -1668,7 +1719,7 @@ impl Shadow {
             }
             let found = leaf
                 .map_err(Failed::from)
-                .and_then(|leaf| self.kind(h, regime, va, leaf));
+                .and_then(|leaf| self.kind(h, regime, (va, user), leaf));
             if let Ok(Found::Page(leaf)) = found {
                 let part = largest_part(leaf, va);
                 let beside = tables.beside(&part, regime.pa_bits);
@@ -1721,9 +1772,21 @@ impl Shadow {
         &self,
         h: &H,
         regime: &Regime,
-        va: u64,
+        (va, user): (u64, bool),
         leaf: Leaf,
     ) -> Result<Found, Failed> {
+        if let Some(wide) = &self.wide {
+            // EL1 has the pages of programs closed all the time, which PAN may not have.
+            let is_closed = !user && leaf.allows.user;
+            let by_hand = is_device(h, &largest_part(leaf, va))
+                || is_closed
+                || !wide.has(self.reserved, va, user);
+            return Ok(if by_hand {
+                Found::ByHand(leaf)
+            } else {
+                Found::Page(leaf)
+            });
+        }
         let closed = self.sets[self.now].closed;
         let kernel_only = closed && regime.on && !is_high(va) && !leaf.allows.user;
         let nothing_there = !regime.on && !h.is_memory(leaf.pa);
@@ -2008,7 +2071,9 @@ impl Shadow {
             }
             let value = self.physical(h, new) | PRESENT | WRITE | USER | USED;
             self.put(h, table, index, value);
-            if high && at == TOP {
+            if at == TOP && self.wide.is_some() {
+                self.put_top(h, va, value);
+            } else if high && at == TOP {
                 // The root in use has the high half's entries copied.
                 self.put(h, self.sets[self.now].root, index, value);
                 self.high_time += 1;

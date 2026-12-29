@@ -3705,6 +3705,7 @@ fn space_with_pages_of(machine: &Machine, space: usize, va: u64, bits: u32) -> u
         ttbr1: regime.high.unwrap().table,
         mair: 0x04ff,
         pa_bits: regime.pa_bits,
+        wide: false,
     };
     w.guest.spaces[space] = Space {
         key: Key { table: at, ..key },

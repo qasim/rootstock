@@ -219,6 +219,7 @@ mod tests {
             ttbr1: table(random),
             mair: random.next(),
             pa_bits: random.pick(&[36, 40, 48]),
+            wide: false,
         }
     }
 

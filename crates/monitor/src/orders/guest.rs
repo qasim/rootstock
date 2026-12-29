@@ -298,6 +298,7 @@ fn registers(program: Program) -> Registers {
         ttbr1: KERNEL_ROOT,
         mair: 0xff,
         pa_bits: 48,
+        wide: false,
     }
 }
 
