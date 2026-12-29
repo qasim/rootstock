@@ -1,7 +1,7 @@
 //! What saturates: a result out of an element's range becomes the limit on its side, and sets FPSR.QC.
 //!
 //! Every emitter here makes a mask of what saturated, or anything that is zero where nothing did, and
-//! [`Emitter::saturated`] adds it to [`Cpu::qc`]: no branch, and no flag of x86 lost.
+//! [`Emitter::saturated`] adds it to one of [`Cpu::qc`]: no branch, and no flag of x86 lost.
 
 use core::mem::offset_of;
 
@@ -160,7 +160,9 @@ impl Emitter<'_> {
         if lanes != Lanes::Full {
             self.vector_keep(by, by.into(), covered(lanes, esz));
         }
-        let qc = Mem::state(offset_of!(Cpu, qc));
+        // With one place for all, each instruction would wait until the one before it has stored that, and no two could overlap.
+        let qc = Mem::state(offset_of!(Cpu, qc) + 16 * self.next_qc);
+        self.next_qc = (self.next_qc + 1) % Cpu::QCS;
         self.asm.vector(VPOR, by, by, qc);
         self.asm.vector_store_all(qc, by);
     }
@@ -670,5 +672,41 @@ impl Emitter<'_> {
         self.asm.vector(VPOR, t0, t0, t1);
         self.saturated(t1, lanes, esz);
         self.vector_finish(d, lanes, esz, t0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use state::{BIAS, Features, Plan};
+    use unit::{Ctx, NoPeek, Unit, Words};
+
+    use super::*;
+    use crate::{Request, translate};
+
+    /// At one place each would wait for the one before it, 6 to 9 cycles.
+    #[test]
+    fn instructions_that_follow_each_other_tell_of_saturation_at_different_places() {
+        // SQADD V0.8H, V1.8H, V2.8H
+        let words = [0x4e62_0c20; Cpu::QCS];
+        for features in [Features::default(), Features::AVX512] {
+            let mut unit = Unit::default();
+            let request = Request {
+                words: &words,
+                entry: 0,
+                ctx: Ctx::default(),
+                tagged: &[],
+                ends: &Words::NONE,
+                splits: &Words::NONE,
+                ways: None,
+                plan: &Plan::new(features),
+                limit: words.len() as u32,
+            };
+            translate(&request, &mut NoPeek, &mut unit);
+            for n in 0..Cpu::QCS {
+                let place = (offset_of!(Cpu, qc) + 16 * n - BIAS) as u32;
+                let uses = unit.code.windows(4).filter(|&at| at == place.to_le_bytes());
+                assert_eq!(uses.count(), 2, "place {n} is read and written once");
+            }
+        }
     }
 }

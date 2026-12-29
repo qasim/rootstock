@@ -16,8 +16,11 @@ pub const HOST_REGS: usize = 256;
 /// Where [`Private::regs`] is.
 const REGS: usize = Vcpu::SAME + offset_of!(Cpu, v) + 8 * 16;
 
-/// All fields of [`Cpu`] are before this, but for `rounds` and `work`. The other parts have what units use of them behind it, modulo [`Vcpu::SAME`].
-const USED: usize = 920;
+/// All fields of [`Cpu`] are before this, but for `qc`, `rounds` and `work`. The other parts have what units use of them behind it, modulo [`Vcpu::SAME`].
+const USED: usize = 904;
+
+/// Where [`Cpu::qc`] is. It meets V0 to V7, which are in registers on every host.
+const QC: usize = 1296;
 
 /// Where [`Cpu::rounds`] is, and how many words it has. It meets V16 to V24, which are in registers of a Zen 4.
 const ROUNDS: usize = 1552;
@@ -45,7 +48,6 @@ const _: () = {
         sp: _,
         pc: _,
         v: _,
-        qc: _,
         scratch: _,
         tpidr_el0: _,
         fpcr: _,
@@ -55,12 +57,15 @@ const _: () = {
         dit: _,
         seconds: _,
         away: _,
+        qc: _,
+        between: _,
         rounds: _,
         behind: _,
         work: _,
     } = &Cpu::RESET;
     let end = offset_of!(Cpu, seconds) + size_of::<u32>();
-    assert!(end <= USED && offset_of!(Cpu, work) == WORK);
+    assert!(end <= USED && offset_of!(Cpu, qc) == QC && offset_of!(Cpu, work) == WORK);
+    assert!(QC == Vcpu::SAME + offset_of!(Cpu, v) && size_of::<[[u64; 2]; Cpu::QCS]>() == 8 * 16);
     assert!(WORK == Vcpu::SAME + offset_of!(Cpu, v) + 27 * 16);
     assert!(offset_of!(Cpu, rounds) == ROUNDS);
     assert!(ROUNDS == Vcpu::SAME + offset_of!(Cpu, v) + 16 * 16);
@@ -93,9 +98,6 @@ pub struct Cpu {
     pub pc: u64,
     /// Each register's low half first.
     pub v: [[u64; 2]; 32],
-    /// FPSR.QC is set if any bit here is: a saturating instruction adds what differs from the exact
-    /// result, with neither a branch nor a flag.
-    pub qc: [u64; 2],
     /// Room for the inside of one ARM instruction.
     pub scratch: [u64; 8],
     pub tpidr_el0: u64,
@@ -111,7 +113,12 @@ pub struct Cpu {
     /// How many more jumps to addresses that EL0's first lookup table doesn't have go by the second one alone, until one leaves so that
     /// the first gets the address. It counts down through 0.
     pub seconds: u32,
-    pub away: Apart<{ (ROUNDS - USED) / 8 }>,
+    pub away: Apart<{ (QC - USED) / 8 }>,
+    /// FPSR.QC is set if any bit here is: a saturating instruction adds what differs from the exact
+    /// result, with neither a branch nor a flag. Those that follow each other add it to different places, since each waits for
+    /// the one before it at the same place.
+    pub qc: [[u64; 2]; Cpu::QCS],
+    pub between: Apart<{ (ROUNDS - QC) / 8 - 2 * Cpu::QCS }>,
     /// More such room, for all rounds of SHA-512 on a block at once: their next 16 words with the constants added, and where the
     /// constants end.
     pub rounds: [u64; SUMS],
@@ -258,7 +265,6 @@ impl Cpu {
         sp: 0,
         pc: 0,
         v: [[0; 2]; 32],
-        qc: [0; 2],
         scratch: [0; 8],
         tpidr_el0: 0,
         fpcr: 0,
@@ -268,6 +274,8 @@ impl Cpu {
         dit: 0,
         seconds: 0,
         away: Apart([0; _]),
+        qc: [[0; 2]; Cpu::QCS],
+        between: Apart([0; _]),
         rounds: [0; SUMS],
         behind: Apart([0; _]),
         work: [Work {
@@ -324,6 +332,8 @@ impl Cpu {
         }
     }
 
+    /// How many places say that something saturated.
+    pub const QCS: usize = 8;
     /// FPSR.QC: something saturated.
     pub const QC: u32 = 1 << 27;
     /// All that FPSR has.
@@ -334,15 +344,20 @@ impl Cpu {
     /// FPSR, as an ARM program reads it.
     #[must_use]
     pub const fn fpsr(&self) -> u32 {
-        let [low, high] = self.qc;
-        let qc = if low | high != 0 { Cpu::QC } else { 0 };
+        let (mut any, mut n) = (0, 0);
+        while n < Cpu::QCS {
+            any |= self.qc[n][0] | self.qc[n][1];
+            n += 1;
+        }
+        let qc = if any != 0 { Cpu::QC } else { 0 };
         self.fpsr & !Cpu::QC | qc
     }
 
     /// Writes all of FPSR.
     pub const fn set_fpsr(&mut self, value: u32) {
         self.fpsr = value & Cpu::FPSR_BITS & !Cpu::QC;
-        self.qc = [(value & Cpu::QC) as u64, 0];
+        self.qc = [[0; 2]; Cpu::QCS];
+        self.qc[0][0] = (value & Cpu::QC) as u64;
     }
 
     /// Writes FPCR.
@@ -428,8 +443,12 @@ mod tests {
         assert_eq!(cpu.fpsr(), 1 << 27 | 1 << 4);
         cpu.set_fpsr(1 << 7);
         assert_eq!(cpu.fpsr(), 1 << 7);
-        cpu.qc[1] = 1 << 63;
-        assert_eq!(cpu.fpsr(), 1 << 27 | 1 << 7);
+        for (n, half) in (0..Cpu::QCS).flat_map(|n| [(n, 0), (n, 1)]) {
+            cpu.qc[n][half] = 1 << 63;
+            assert_eq!(cpu.fpsr(), 1 << 27 | 1 << 7);
+            cpu.set_fpsr(1 << 7);
+            assert_eq!(cpu.fpsr(), 1 << 7);
+        }
     }
 
     #[test]

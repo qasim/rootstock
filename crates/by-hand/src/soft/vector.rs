@@ -152,7 +152,7 @@ fn saturating(
         };
         let near = exact.clamp(least, most);
         if near != exact {
-            cpu.qc[0] |= 1;
+            cpu.qc[0][0] |= 1;
         }
         result |= (near as u128 & mask) << (i * bits);
     }

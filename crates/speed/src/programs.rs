@@ -10,6 +10,7 @@ mod matrix;
 mod msort;
 mod nbody;
 mod objc;
+mod picture;
 mod script;
 mod sha256;
 mod simd;
@@ -26,4 +27,4 @@ macro_rules! all {
     };
 }
 
-pub(crate) const ALL: &[Program] = all![deep hash interp json library lz matrix msort nbody objc script sha256 simd sort strmem tree wide];
+pub(crate) const ALL: &[Program] = all![deep hash interp json library lz matrix msort nbody objc picture script sha256 simd sort strmem tree wide];

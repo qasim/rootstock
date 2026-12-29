@@ -65,6 +65,38 @@ fn a_write_of_fpsr_replaces_what_instructions_before_it_have_noted() {
     }
 }
 
+/// Each of them tells it at another place than the one before it, and FPSR is all places together.
+#[test]
+fn fpsr_tells_of_whichever_instruction_saturated_until_it_is_cleared() {
+    const SATURATED: u64 = 1 << 27;
+    const COUNT: u32 = 2 * Cpu::QCS as u32;
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let plan = Plan::new(Features::default());
+    let mut tester = Tester::new(Translator::new(plan.clone()), plan).unwrap();
+    // SQADD V31.8H, Vn.8H, Vn.8H for each, MRS X1, FPSR, MSR FPSR, XZR and MRS X2, FPSR
+    let sum = |n: u32| 0x4e60_0c1f | n << 16 | n << 5;
+    let words: Vec<u32> = (0..COUNT)
+        .map(sum)
+        .chain([0xd53b_4421, 0xd51b_443f, 0xd53b_4422])
+        .collect();
+    for saturates in (0..COUNT as usize).map(Some).chain([None]) {
+        for lane in [0, 7] {
+            let mut state = START;
+            if let Some(n) = saturates {
+                state.v[n] = 0x7fff << (16 * lane);
+            }
+            let mut memory = Window {
+                at: WINDOW_AT,
+                bytes: &mut Box::new([0; WINDOW_BYTES]),
+            };
+            let outcome = tester.run(&words, &mut state, &mut memory);
+            assert_eq!(outcome, Outcome::Done);
+            let told = if saturates.is_some() { SATURATED } else { 0 };
+            assert_eq!([state.x[1], state.x[2]], [told, 0], "{saturates:?}");
+        }
+    }
+}
+
 /// A denormal number is told of each time that FPSR has been cleared since, by whichever way: MXCSR's modes for them are on after the
 /// first.
 #[test]

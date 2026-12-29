@@ -72,7 +72,7 @@ const _: () = {
     assert!(count <= HOST_REGS);
     // Units use many of them, and must find them away from all places in `Cpu` that kernels use as often.
     let regs = offset_of!(Private, regs) % Vcpu::SAME;
-    assert!(regs >= offset_of!(Cpu, v) + 8 * 16 && regs + 8 * count <= offset_of!(Cpu, qc));
+    assert!(regs >= offset_of!(Cpu, v) + 8 * 16 && regs + 8 * count <= offset_of!(Cpu, scratch));
     // `Cpu::work` meets those for debuggers alone, and what only Intel programs have.
     let work = offset_of!(Cpu, work) % Vcpu::SAME;
     assert!(work >= regs + 8 * Place::Dbgbvr0 as usize);
