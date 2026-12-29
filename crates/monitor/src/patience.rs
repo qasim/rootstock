@@ -33,7 +33,9 @@ const TURNS: u32 = 16;
 struct StealTime {
     /// The ns for which the vCPU could have run but had no CPU.
     stolen: AtomicU64,
-    _version: UnsafeCell<[u32; 2]>,
+    /// Two more each time that the vCPU's thread has come back to a CPU and into the guest.
+    version: AtomicU32,
+    _flags: UnsafeCell<u32>,
     /// Not 0 while the host has taken its CPU from a vCPU that could go on. One that has halted isn't marked: whether it sleeps
     /// is for `asleep` to say.
     preempted: AtomicU8,
@@ -45,7 +47,13 @@ pub(crate) fn stolen() -> u64 {
     own().kvm.stolen.load(Relaxed)
 }
 
-/// The same for any vCPU.
+/// How often this vCPU's thread has left its CPU so far, and come back. If it did in a stretch in which the host had a CPU for it, it waited for
+/// something in the host: for memory of the machine's that has to be read from the disk, say.
+pub(crate) fn left() -> u32 {
+    own().kvm.version.load(Relaxed) / 2
+}
+
+/// As [`stolen`], for any vCPU.
 pub(crate) fn stolen_from(cpu: u32) -> u64 {
     ALL[cpu as usize].kvm.stolen.load(Relaxed)
 }
@@ -92,7 +100,8 @@ static ALL: [Seen; abi::MAX_CPUS as usize] = [const {
     Seen {
         kvm: StealTime {
             stolen: AtomicU64::new(0),
-            _version: UnsafeCell::new([0; 2]),
+            version: AtomicU32::new(0),
+            _flags: UnsafeCell::new(0),
             preempted: AtomicU8::new(0),
             _rest: UnsafeCell::new([0; 47]),
         },
