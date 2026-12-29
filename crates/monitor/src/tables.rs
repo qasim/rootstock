@@ -101,7 +101,11 @@ pub(crate) fn shadow(number: usize) -> Shadow {
     // SAFETY: the monitor's own table, which nobody changes any more.
     let ours = unsafe { reach(at).cast::<u64>().read() };
     let here = Here { number };
-    Shadow::new(&here, MEMORY.get().shape, number, Some((slot, ours)))
+    let mut shadow = Shadow::new(&here, MEMORY.get().shape, number, Some((slot, ours)));
+    if start::boot().wide != 0 {
+        shadow.widen(&here);
+    }
+    shadow
 }
 
 /// The vCPU that asks.
@@ -192,7 +196,15 @@ impl Hardware for Here {
     }
 
     fn forget(&self, va: u64) {
-        x86::invlpg(va);
+        let at = if start::boot().wide != 0 {
+            state::wide::to_x86(va)
+        } else {
+            Some(va)
+        };
+        // Without a place in x86's addresses the CPU has nothing of it.
+        if let Some(at) = at {
+            x86::invlpg(at);
+        }
     }
 
     fn forget_space(&self) {

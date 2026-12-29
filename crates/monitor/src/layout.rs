@@ -14,8 +14,8 @@
 //! | 416 GiB | EL1's |
 //!
 //! Each begins at a random distance from its place, of 16 GiB at most, and the slot is a random one of
-//! [`MONITOR_SLOTS`], which Linux and macOS leave empty.
-use abi::MONITOR_SLOTS;
+//! [`MONITOR_SLOTS`], which Linux and macOS leave empty, or [`WIDE_SLOT`] in a wide machine.
+use abi::{MONITOR_SLOTS, WIDE_SLOT};
 
 use crate::lock::Once;
 use crate::x86;
@@ -44,14 +44,21 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn choose() -> Layout {
-        let slot = MONITOR_SLOTS.start + random() % (MONITOR_SLOTS.end - MONITOR_SLOTS.start);
-        let start = 0xffff << 48 | slot << SLOT_BITS;
+    /// In a wide machine, or not.
+    pub(crate) fn choose(wide: bool) -> Layout {
+        let slot = if wide {
+            WIDE_SLOT
+        } else {
+            MONITOR_SLOTS.start + random() % (MONITOR_SLOTS.end - MONITOR_SLOTS.start)
+        };
+        // Bits 48 on are as bit 47.
+        let start = ((slot << 55).cast_signed() >> 16).cast_unsigned();
         let page = || random() % (16 * GIB / PAGE) * PAGE;
         let large = || random() % (16 * GIB / LARGE) * LARGE;
         Layout {
             slot: slot as usize,
-            own: start + random() % 28 * GIB,
+            // Units take nothing to be in the first and the last GiB of a wide machine's slot.
+            own: start + (1 + random() % 27) * GIB,
             ram: start + (32 + random() % 32) * GIB,
             image: start + 256 * GIB + large(),
             percpu: start + 288 * GIB + page(),

@@ -109,7 +109,9 @@ pub(crate) fn make() {
     let begins = saved.map_or(Begins::Anew, |_| Begins::FromAState);
     system::make(saved.map(|saved| saved.shown()));
     let firmware = start::boot().firmware;
-    let plan = if firmware.len != 0 && firmware.at == APPLES_FIRMWARE {
+    let plan = if start::boot().wide != 0 {
+        Plan::for_wide(percpu::features())
+    } else if firmware.len != 0 && firmware.at == APPLES_FIRMWARE {
         Plan::for_macos(percpu::features())
     } else {
         Plan::new(percpu::features())
@@ -474,6 +476,7 @@ impl Site {
 pub(crate) fn reset() -> Registers {
     Registers {
         pa_bits: start::boot().pa_bits,
+        wide: start::boot().wide != 0,
         ..Registers::default()
     }
 }
@@ -750,6 +753,7 @@ impl Monitor {
             let vectors = || percpu::me().way.vectors();
             // SAFETY: the vCPU is between two units, and goes there now or not at all.
             stop.homes.may_go_on(&vcpu.cpu, homes(), vectors)
+                && (start::boot().wide == 0 || runtime::have_been_asked(&vcpu.cpu, false))
                 && unsafe { cache().again(self.here.number, &stop.place) }
         })
     }
@@ -886,6 +890,15 @@ impl Monitor {
     /// Tells units what they may do by themselves with the page tables as they are.
     pub(crate) fn tell_units(&self, vcpu: &mut Vcpu) {
         vcpu.private.low_end = self.shadow.low_end();
+        let changes = self.shadow.parts_changed();
+        if vcpu.private.parts_change != changes {
+            vcpu.private.parts_change = changes;
+            for (index, part) in vcpu.private.parts.iter_mut().enumerate() {
+                let [users, kernels] = self.shadow.parts_of(index);
+                *part = if users { 0 } else { Private::NOT_USERS }
+                    | if kernels { 0 } else { Private::NOT_KERNELS };
+            }
+        }
         // EL1 with PAN set reaches nothing that is for this space alone, neither data nor code.
         let may_switch =
             self.regime.on && self.shadow.keeps_from_el1() && !self.codes.has_spaces_own();
@@ -897,7 +910,9 @@ impl Monitor {
     /// count as EL1's own here: where units do those, a page that EL0 may not touch is not mapped.
     pub(crate) fn fill(&mut self, vcpu: &mut Vcpu, va: u64, write: bool) -> Result<bool, Failed> {
         let access = if write { Access::Write } else { Access::Read };
-        let user = El::of(vcpu.private.ctx) == El::El0;
+        // In a wide machine only `LDTR` and its like have the CPU look for an address of the low half in EL1.
+        let is_users = start::boot().wide != 0 && va >> 63 == 0;
+        let user = El::of(vcpu.private.ctx) == El::El0 || is_users;
         let pan = pan(&self.regime, vcpu);
         let filled = self
             .shadow
@@ -907,6 +922,16 @@ impl Monitor {
             self.tell_units(vcpu);
         }
         Ok(mapped)
+    }
+
+    /// The ARM address that code of a level meant by one of x86's. `open`: EL1 may reach the pages of programs.
+    pub(crate) fn arm_address(&self, at: u64, el: El, open: bool) -> u64 {
+        if start::boot().wide == 0 {
+            return at;
+        }
+        // The tests of a stretch keep each kind of access to its own parts.
+        let is_users = el == El::El0 || open && !self.shadow.is_kernels(at);
+        at.wrapping_sub(added(is_users))
     }
 
     /// Whether there is something to catch up with.
@@ -1165,7 +1190,7 @@ impl Monitor {
     fn watch_for_event(&mut self, vcpu: &Vcpu) {
         let first = vcpu.cpu.excl_val[0] as u8;
         let mut watched = None;
-        if let Some(address) = vcpu.cpu.exclusive_address(plan().wide) {
+        if let Some(address) = vcpu.cpu.exclusive_address(start::boot().wide != 0) {
             // How many bytes it read is not known. A lock's lowest one changes with every owner.
             let _ = self.parts(vcpu, address, 1, Access::Read, |piece, _, _| {
                 if let Piece::Ram(at) = piece {
@@ -1640,7 +1665,7 @@ impl Host for Monitor {
     unsafe fn enter(&mut self, vcpu: &mut Vcpu, frame: &mut Frame) -> Left {
         patience::done();
         apart::pass();
-        let open = !pan(&self.regime, vcpu);
+        let open = start::boot().wide == 0 && !pan(&self.regime, vcpu);
         self.tell_units(vcpu);
         let own: *mut Monitor = self;
         percpu::me().way.serve(Some(own));
@@ -2032,9 +2057,19 @@ fn pan(regime: &Regime, vcpu: &Vcpu) -> bool {
     vcpu.private.pan != 0 && regime.on
 }
 
-/// The same by the registers alone.
+/// The same by the registers alone: whether AC is 0 in EL1. In a wide machine it is, but where a unit sets it for itself.
 pub(crate) fn closed(vcpu: &Vcpu) -> bool {
-    vcpu.private.pan != 0 && vcpu.private.regs[Place::Sctlr as usize] & 1 != 0
+    start::boot().wide != 0
+        || vcpu.private.pan != 0 && vcpu.private.regs[Place::Sctlr as usize] & 1 != 0
+}
+
+/// What a wide machine adds to the ARM system's addresses, for accesses with EL0's rights or with EL1's.
+pub(crate) const fn added(users: bool) -> u64 {
+    if users {
+        state::wide::EL0
+    } else {
+        state::wide::EL1
+    }
 }
 
 /// A word of the ARM system's memory, at a multiple of 4.

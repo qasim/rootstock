@@ -184,6 +184,8 @@ pub struct Machine<'a> {
     /// It doesn't go on from there: the monitor only looks whether it could, and it ends by [`End::Fits`] or [`End::NoState`]. The translation
     /// file is left alone.
     pub looks_only: bool,
+    /// The ARM kernel may use 48 bits of address in its own half: `abi::Boot::wide`.
+    pub wide: bool,
     /// It is suspended when it has been ready for so long, if it runs so long. That ends it here, by [`End::Suspended`]. QEMU's counts from
     /// when it was let go, and is suspended once its monitor has started, if that is later.
     pub suspend: Option<Duration>,
@@ -829,6 +831,7 @@ impl<'a> Machine<'a> {
             look: None,
             from: None,
             looks_only: false,
+            wide: false,
             suspend: None,
             host_sleeps: None,
             is_there: None,
@@ -1194,6 +1197,7 @@ impl<'a> Machine<'a> {
             own_cpus,
             mwait_leaves: (!waits_inside).into(),
             looks_only: self.looks_only.into(),
+            wide: self.wide.into(),
             ..Boot::default()
         };
         let (boot, end) = start::place(&self.monitor, &boot)?;
