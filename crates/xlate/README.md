@@ -49,7 +49,8 @@ Three rules shape everything here; section 9 of [docs/interfaces.md](../../docs/
   compares them with `soft` of [`by-hand`](../by-hand).
 - `tests/atomics.rs` runs several vCPUs on the same memory, and interrupts one at every host instruction.
 - `tests/depends.rs` runs random programs with a load-exclusive, other accesses and its store-exclusive, and says where the value alone may not decide.
-  Its head has what isn't in them. `DEPENDS=N` runs N pages of them, `DEPENDS_FIRST=M` begins with the page of number M.
+  Its head has what isn't in them. `DEPENDS=N` runs N pages of them, `DEPENDS_FIRST=M` begins with the page of number M. `cargo xtask slips` plants
+  mistakes in the rule, which it has to find. Both run at length each night, and with a change to that rule (`.github/workflows/pairs.yml`).
 - `tests/tags.rs` runs the recorded accesses with a tag in their base register, against the same without, and programs
   that meet tags as they go.
 - `tests/better.rs` runs random loops, some with calls, in their second version against the same ones one instruction at a time, interrupts them
