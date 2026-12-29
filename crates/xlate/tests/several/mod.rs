@@ -25,6 +25,7 @@ pub(crate) fn starting_at(word: usize) -> Box<Vcpu> {
     vcpu.cpu.pc = CODE_AT + 4 * word as u64;
     vcpu
 }
+
 /// What the vCPUs have in common: they run the same units.
 pub(crate) struct Machine {
     words: Vec<u32>,
@@ -38,12 +39,25 @@ pub(crate) struct Machine {
     pub(crate) entered: AtomicUsize,
     /// How many atomic accesses were done by hand.
     pub(crate) by_hand: AtomicUsize,
-    /// Where the store-exclusives were that went the strict way: the instruction, the address, and what they stored.
-    pub(crate) exchanged: Mutex<Vec<(u64, u64, u128)>>,
+    /// The store-exclusives that went the strict way.
+    pub(crate) exchanged: Mutex<Vec<Exchanged>>,
     /// Where [`Meanwhile::Changes`] puts what.
     pub(crate) change: (u64, u64),
     /// How many store-exclusives failed as others had stored something.
     pub(crate) refused: AtomicUsize,
+}
+
+/// A store-exclusive as it was done by hand.
+#[allow(
+    dead_code,
+    reason = "most tests that share this ask only how many there were"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Exchanged {
+    /// The instruction, the address, and what it stored.
+    pub(crate) place: (u64, u64, u128),
+    /// The registers as it came. A loop may do the same store twice, and then they tell which of the two it was.
+    pub(crate) x: [u64; 31],
 }
 
 /// What another vCPU has done to the unit when the interrupt of one comes.
@@ -335,7 +349,10 @@ impl Memory for Vm<'_> {
         if take(&mut self.is_strict)
             && let Ok(mut exchanged) = self.machine.exchanged.lock()
         {
-            exchanged.push((vcpu.cpu.pc, va, new));
+            exchanged.push(Exchanged {
+                place: (vcpu.cpu.pc, va, new),
+                x: vcpu.cpu.x,
+            });
         }
         // SAFETY: the programs reach nothing but a `Shared`, whose size is a multiple of 16 bytes, as its place is.
         Ok(unsafe { runtime::exchange(va as *mut u8, bytes, old, new) })
