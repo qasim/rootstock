@@ -1582,6 +1582,163 @@ impl Walks for Own {
     }
 }
 
+/// A kernel takes the entries of some pages away again and again, and each program has them back only once it comes there. So there are always some
+/// that one of two programs lacks. Each such group once left for a run of its own, and here there were 24.
+#[test]
+fn pages_that_the_same_programs_lack_come_to_one_run() {
+    const PAGES: u64 = 24;
+    for (visits, few) in [(4, 1), (4, 2), (8, 2), (16, 1), (16, 4)] {
+        let (b, _) = marking_in(bench_of(1 << 16));
+        let keys: Vec<Key> = (0..PAGES).map(|n| key(n + 1, A + n * PAGE)).collect();
+        for key in &keys {
+            let (now, image) = (b.cache.now(), &image(&piece(0, 0)));
+            b.cache.place(*key, now, None, image, &b.at).unwrap();
+        }
+        let mut owns = [1, 2].map(|table| Own {
+            table,
+            ..Own::default()
+        });
+        let comes = |own: &mut Own, page: u64| {
+            let (key, cpu) = (&keys[(page % PAGES) as usize], own.table as usize);
+            own.pages.insert(key.va_page, (key.frame, key.frame));
+            assert!(b.cache.find_by(cpu, key, 0, b.cache.now(), own).is_some());
+        };
+        for page in 0..PAGES {
+            owns.iter_mut().for_each(|own| comes(own, page));
+        }
+        let mut runs = BTreeSet::new();
+        for round in 0..300 {
+            for page in [round * 5, round * 5 + 11] {
+                let va = keys[(page % PAGES) as usize].va_page;
+                owns.iter_mut().for_each(|own| _ = own.pages.remove(&va));
+                let _: Moment = b.cache.unmark(None, va..=va);
+            }
+            for n in 0..visits {
+                comes(&mut owns[usize::from(n < few)], round * 7 + n * 5);
+            }
+            let inner = b.cache.inner.lock();
+            let numbers = keys.iter().filter_map(|key| inner.number(key));
+            runs.insert(numbers.collect::<BTreeSet<_>>().len());
+        }
+        // Those that both have, those that the one lacks, and those that the other does.
+        assert!(runs.last() <= Some(&3), "{visits}, {few}: {runs:?}");
+    }
+}
+
+/// One of two programs lacks two pages, which are in a run together. When it has one of them back, that leaves for the run of those that both have, awake.
+#[test]
+fn a_page_that_comes_back_to_the_run_of_others_is_led_to_straight_once_all_were_quiet() {
+    let (b, _) = marking_in(bench_of(1 << 16));
+    let keys: Vec<Key> = (0..4).map(|n| key(n + 1, A + n * PAGE)).collect();
+    let goes_on = piece(0, PAGE.cast_signed());
+    let units: Vec<Found> = keys
+        .iter()
+        .map(|key| b.place(*key, &goes_on).unwrap())
+        .collect();
+    let mut owns = [1, 2].map(|table| Own {
+        table,
+        pages: keys
+            .iter()
+            .map(|key| (key.va_page, (key.frame, key.frame)))
+            .collect(),
+        alone: true,
+        ..Own::default()
+    });
+    let come = |owns: &mut [Own; 2]| {
+        for own in owns {
+            for key in keys.iter().rev() {
+                let found = b
+                    .cache
+                    .find_by(own.table as usize, key, 0, b.cache.now(), own);
+                assert_eq!(found.is_some(), own.pages.contains_key(&key.va_page));
+            }
+        }
+    };
+    come(&mut owns);
+    for lost in [1, 2] {
+        let va = keys[lost].va_page;
+        owns[1].pages.remove(&va);
+        let _: Moment = b.cache.unmark(None, va..=va);
+        // It goes to sleep, and then to its run.
+        (0..2).for_each(|_| come(&mut owns));
+    }
+    let number = |at: usize| b.cache.inner.lock().number(&keys[at]);
+    assert!(number(1) == number(2) && number(1) != number(0));
+    let now = b.cache.now();
+    let to = b.cache.find_by(1, &keys[1], 0, now, &mut owns[0]).unwrap();
+    assert!(b.cache.link(b.asked(units[0]), to));
+    let is_straight = || jump(units[0].host + 3) == to.host;
+    owns[1].pages.insert(keys[1].va_page, (2, 2));
+    come(&mut owns);
+    assert!(number(1) == number(0) && number(1) != number(2));
+    assert!(
+        !is_straight(),
+        "somebody may have found the first one alone"
+    );
+    (0..3).for_each(|cpu| b.cache.quiet(cpu));
+    while b.cache.reclaim(&mut b.cache.inner.lock()) {}
+    assert!(is_straight());
+}
+
+/// Somebody may write the tables above while a vCPU asks, so that each walk is by another table of the last level.
+#[test]
+fn a_page_that_is_found_by_another_table_each_time_comes_to_a_run_all_the_same() {
+    /// Finds one page, and none of the others.
+    struct Turns(Key, u64);
+    impl Walks for Turns {
+        fn look(&mut self, pages: &mut [Asked]) {
+            self.1 += 1;
+            for page in pages.iter_mut().filter(|page| page.key == self.0) {
+                page.found = Some(Mapping {
+                    global: true,
+                    ..Mapping::PAGE
+                });
+                page.entry = Some(Said {
+                    table: 10 + self.1 % 7,
+                    means: 0,
+                    at: ((page.key.va_page % (1 << 25)) >> 12) as u16,
+                    says: page.key.frame,
+                });
+            }
+        }
+
+        fn compare(&mut self, looks: &mut [Look]) {
+            looks.iter_mut().for_each(|look| look.is_same = None);
+        }
+    }
+
+    const PAGES: u64 = 40;
+    let (b, _) = marking_in(bench_of(1 << 16));
+    let keys: Vec<Key> = (0..PAGES).map(|n| key(n + 1, A + n * PAGE)).collect();
+    for key in &keys {
+        let (now, image) = (b.cache.now(), &image(&piece(0, 0)));
+        b.cache.place(*key, now, None, image, &b.at).unwrap();
+    }
+    let mut own = Own {
+        pages: keys
+            .iter()
+            .map(|key| (key.va_page, (key.frame, key.frame)))
+            .collect(),
+        ..Own::default()
+    };
+    for round in 0..500 {
+        let at = |n: u64| &keys[(n % PAGES) as usize];
+        for n in 0..4 {
+            let key = at(round * 3 + n * 7);
+            assert!((b.cache.find_by(1, key, 0, b.cache.now(), &mut own)).is_some());
+        }
+        let mut turns = Turns(*at(round * 11), round);
+        assert!(
+            (b.cache
+                .find_by(2, &turns.0.clone(), 0, b.cache.now(), &mut turns))
+            .is_some()
+        );
+        if round % 5 == 0 {
+            let _: Moment = b.cache.unmark(None, A..=A + PAGES * PAGE - 1);
+        }
+    }
+}
+
 /// The kernel's pages are one run, however many tables they are in.
 #[test]
 fn a_vcpu_has_the_kernels_code_again_by_its_tables_entries() {
@@ -6514,4 +6671,41 @@ fn a_table_that_is_longer_than_the_words_for_it_is_read_each_time() {
     let mut other = entries;
     other[2].1 = 0;
     assert_eq!(ask(other), (false, 3));
+}
+
+/// Each has pages of its own at the addresses of one table. A page of the one that begins once came to the runs of others, one after the other.
+#[test]
+fn a_program_that_begins_takes_no_page_apart_from_those_of_others() {
+    for (programs, pages) in [(8, 3), (40, 3), (20, 20), (40, 20)] {
+        let (b, _) = marking_in(bench_of(1 << 18));
+        let keys = |which: u64| {
+            let its = which * pages..(which + 1) * pages;
+            its.map(|n| key(n + 1, A + n * PAGE))
+        };
+        let mut owns: Vec<Own> = (0..programs)
+            .map(|which| Own {
+                pages: keys(which)
+                    .map(|key| (key.va_page, (key.frame, key.frame)))
+                    .collect(),
+                table: 10 + which * 7 % 41,
+                alone: true,
+                ..Own::default()
+            })
+            .collect();
+        for round in 0..2 {
+            for (which, own) in (0..programs).zip(&mut owns) {
+                b.cache.go_to(0, SpaceId::own(which as u16 + 1, 0));
+                for key in keys(which) {
+                    let now = b.cache.now();
+                    if round == 0 {
+                        let image = &image(&piece(0, 0));
+                        b.cache.place(key, now, None, image, &b.at).unwrap();
+                    }
+                    assert!(b.cache.find_by(0, &key, 0, now, own).is_some());
+                    (0..3).for_each(|cpu| b.cache.quiet(cpu));
+                }
+            }
+        }
+        assert_eq!(b.cache.tally().split, [0, 0], "{programs}, {pages}");
+    }
 }

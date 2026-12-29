@@ -136,8 +136,13 @@ fn one_run(n: u64) -> (Bench, Own) {
 /// As many runs at one table, each of one page. vCPU 0 has the marks of all.
 fn small_runs(n: u64) -> (Bench, Own) {
     let (b, own) = one_run(n);
+    // What two programs lack that have the same table comes to one run.
     for at in 0..n {
-        b.finds(1, nth(at), &mut leading([nth(at)].into_iter()));
+        let mut its = Own {
+            table: 2 + at,
+            ..leading([nth(at)].into_iter())
+        };
+        b.finds(1, nth(at), &mut its);
     }
     assert_eq!(b.cache.tally().split[0], n - 1);
     (b, own)

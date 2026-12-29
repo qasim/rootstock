@@ -62,6 +62,15 @@ const MOST_PAGES: usize = 1024;
 /// The kernel's may have so many: its code goes nowhere, and so all links in it go straight.
 const MOST_OF_KERNEL: usize = 1 << 16;
 
+/// How many pages a run has at most.
+const fn most_pages(whose: Whose) -> usize {
+    if whose.0.has(Ctx::EL1) {
+        MOST_OF_KERNEL
+    } else {
+        MOST_PAGES
+    }
+}
+
 /// Lists of pages are made in pieces of so many, up to 72 KiB, as the monitor's heap may have no larger one.
 const PIECE: usize = 1024;
 
@@ -76,6 +85,10 @@ fn few() -> usize {
 /// How many runs are looked at for one that a page can come to, of those that the vCPU has, and of the others. A table has twice as
 /// many pages of 16 KiB as a full run, so most of its runs have room.
 const LOOKED_AT: usize = 8;
+
+/// Where a run is looked for by the tables that lack its pages, or that don't, so many are asked, the newest first. All that takes
+/// the cache's lock and each run's own. A place has fewer, unless many programs have libraries of their own there.
+const SEARCHED: usize = 16;
 
 /// No mapping has more address bits.
 const WIDEST: u8 = 48;
@@ -166,6 +179,12 @@ const TRIES: usize = 3;
 /// So many tables of the last level a run has the word of: most programs that have the same code by the same addresses have it by the
 /// same table.
 const TABLES: usize = 2;
+
+/// So many times round a page goes to runs that others have, before it gets one of its own.
+const ROUNDS: usize = 16;
+
+/// So many tables that lack its pages a run knows of.
+const LACKED: usize = 4;
 
 /// The bits of an address that one table of the last level is for: 32 MiB, as it is with pages of 16 KiB.
 const TABLE: u32 = PART;
@@ -292,6 +311,44 @@ struct Run {
     leaves: Option<Key>,
     /// How many have come from another run since this one was made.
     followed: u64,
+    /// The tables that its pages were not found by.
+    lacked: Lacked,
+}
+
+/// Some tables of the last level, by their addresses: the ones by which a vCPU has not found the pages of a run when it looked
+/// last. The one that was seen last comes last.
+///
+/// Pages that some program lacks leave the run of those that it has. If each such group had a run of its own there would be ever more of
+/// them, as entries come and go. So they come to the run whose pages the same tables lack, and those of a place differ by that.
+#[derive(Clone, Copy)]
+struct Lacked([u64; LACKED]);
+
+impl Lacked {
+    const NONE: Lacked = Lacked([u64::MAX; LACKED]);
+
+    fn has(&self, table: u64) -> bool {
+        self.0.contains(&table)
+    }
+
+    /// Whether these are the same, seen in whatever order.
+    fn is_as(&self, other: &Lacked) -> bool {
+        let all_in = |of: &Lacked, its: &Lacked| of.0.iter().all(|&table| its.has(table));
+        all_in(self, other) && all_in(other, self)
+    }
+
+    /// With this table or without it. Of too many the one goes that was seen first, maybe of a program that has ended: if not, runs are
+    /// parted again for its sake.
+    fn but(mut self, table: u64, lacks: bool) -> Lacked {
+        if let Some(at) = self.0.iter().position(|&its| its == table) {
+            self.0[..=at].rotate_right(1);
+            self.0[0] = u64::MAX;
+        }
+        if lacks {
+            self.0.rotate_left(1);
+            self.0[LACKED - 1] = table;
+        }
+        self
+    }
 }
 
 /// By address and frame, so in the order of the entries in ARM's table. In small pieces of memory.
@@ -773,6 +830,9 @@ pub(crate) struct Parting {
     sleeps: bool,
     /// `None`: none has left, and the first gets a number for all.
     to: Option<u32>,
+    /// That run was there before.
+    joins: bool,
+    lacked: Lacked,
     pages: Vec<Key>,
     /// Those that have left.
     gone: Vec<Key>,
@@ -849,16 +909,19 @@ pub(crate) fn apart(runs: &Runs, from: u32, pages: Vec<Key>) -> Option<Parting> 
         from,
         sleeps: true,
         to: None,
+        joins: false,
+        lacked: Lacked::NONE,
         pages: named,
         gone: Vec::new(),
         finder: None,
     })
 }
 
-/// Those of these pages that are to leave a run, for one of their own, as somebody has not found them beside the others: they, or the
+/// Those of these pages that are to leave a run together, as somebody has not found them beside the others: they, or the
 /// others, if these are fewer.
 pub(crate) fn split(runs: &Runs, from: u32, mut pages: Vec<Key>) -> Option<Parting> {
     let run = runs.run(from)?;
+    let lacked = run.lacked;
     // Somebody else may have parted it since these were found not to be the vCPU's.
     pages.retain(|key| run.pages.get(key).is_some());
     if 2 * pages.len() > run.pages.all.len() {
@@ -873,15 +936,26 @@ pub(crate) fn split(runs: &Runs, from: u32, mut pages: Vec<Key>) -> Option<Parti
         from,
         sleeps: false,
         to,
+        joins: false,
+        lacked,
         pages,
         gone,
         finder: None,
     })
 }
 
+/// The table of the last level that a page was found by. None for the kernel's, whose run is of many tables.
+fn table_of(found: &Asked) -> Option<u64> {
+    let said = found.entry.as_ref()?;
+    (!found.key.ctx.has(Ctx::EL1)).then_some(said.table)
+}
+
 /// The run that a page comes to.
 enum Comes {
+    /// The vCPU has its mark.
     To(u32),
+    /// It has not, but nobody has seen that its table lacks any page of it.
+    Near(u32),
     /// To one of these, if the vCPU finds all of its pages.
     Look(Vec<u32>),
     /// To a new one.
@@ -975,6 +1049,7 @@ impl Run {
             says: Vec::new(),
             leaves: None,
             followed: 0,
+            lacked: Lacked::NONE,
         }
     }
 
@@ -2387,24 +2462,29 @@ impl Cache {
         since: Moment,
         walks: &mut dyn Walks,
     ) -> bool {
-        let Some(page) = inner.pages.get(key) else {
-            return false;
-        };
-        if page.asleep
-            && (inner.changed.contains_key(&key.frame) || inner.recent.overtook(key, since))
-        {
-            return false;
-        }
         let Some(runs) = &self.runs else {
-            inner.wake(key);
-            return true;
+            let is_there = inner.pages.contains_key(key) && !inner.is_overtaken(key, since);
+            if is_there {
+                inner.wake(key);
+            }
+            return is_there;
         };
-        if page.asleep && !matches!(self.join(inner, runs, cpu, key, None, walks), Turn::Again) {
-            return false;
-        }
-        // Each time round there are fewer pages beside it.
-        while let Some(number) = inner.number(key) {
-            match inner.ask(runs, (cpu, number), Some(key), walks) {
+        // Each time round there are fewer pages beside it, or it goes to a run of which nobody had seen that the vCPU's table lacks
+        // some, and that run is noted. So it ends, unless somebody writes the tables all the time. Then it gets a run of its own.
+        for round in 0.. {
+            let may_join = round < ROUNDS;
+            if inner.is_overtaken(key, since) {
+                return false;
+            }
+            let is_asleep = inner.pages.get(key).is_some_and(|page| page.asleep);
+            let how = (None, may_join);
+            if is_asleep && !matches!(self.join(inner, runs, cpu, key, how, walks), Turn::Again) {
+                return false;
+            }
+            let Some(number) = inner.number(key) else {
+                return false;
+            };
+            let mut parting = match inner.ask(runs, (cpu, number), Some(key), walks) {
                 Asking::In => {
                     if let Some(code) = inner.code_at(key) {
                         code.is_used();
@@ -2412,33 +2492,28 @@ impl Cache {
                     return true;
                 }
                 Asking::Apart(pages) => {
-                    let mut parting = apart(runs, number, pages);
-                    while let Some(others) = parting {
-                        parting = self.part_on(inner, others, walks);
+                    let parting = apart(runs, number, pages);
+                    self.leaves(inner, runs, (key, may_join), parting, walks)
+                }
+                Asking::Alone if runs.is_forgotten(number) => {
+                    match self.come_back(inner, runs, (cpu, key), number, how, walks) {
+                        Turn::Part(parting) => Some(parting),
+                        _ => None,
                     }
                 }
                 Asking::Alone => {
-                    let mut parting = if runs.is_forgotten(number) {
-                        match self.come_back(inner, runs, (cpu, key), number, None, walks) {
-                            Turn::Part(parting) => Some(parting),
-                            _ => None,
-                        }
-                    } else {
-                        split(runs, number, Vec::from([*key]))
-                    };
-                    while let Some(others) = parting {
-                        parting = self.part_on(inner, others, walks);
-                    }
-                    if inner.pages.get(key).is_some_and(|page| page.asleep) {
-                        return self.let_in(inner, cpu, key, since, walks);
-                    }
+                    let alone = split(runs, number, Vec::from([*key]));
+                    self.leaves(inner, runs, (key, may_join), alone, walks)
                 }
                 Asking::Own => {
                     // It comes to another run, and stays there, whoever finds it, until it sleeps again.
                     self.put_to_sleep(inner, *key);
-                    return self.let_in(inner, cpu, key, since, walks);
+                    None
                 }
                 _ => return false,
+            };
+            while let Some(others) = parting {
+                parting = self.part_on(inner, others, walks);
             }
         }
         false
@@ -2468,18 +2543,21 @@ impl Cache {
             };
             match said {
                 Asking::Apart(pages) => {
-                    if let Some(parting) = apart(runs, number, pages) {
+                    let parting = apart(runs, number, pages);
+                    if let Some(parting) = self.leaves(inner, runs, (key, true), parting, walks) {
                         return Turn::Part(parting);
                     }
                 }
                 Asking::Alone if !runs.is_forgotten(number) => {
-                    if let Some(parting) = split(runs, number, Vec::from([*key])) {
+                    let alone = split(runs, number, Vec::from([*key]));
+                    if let Some(parting) = self.leaves(inner, runs, (key, true), alone, walks) {
                         return Turn::Part(parting);
                     }
                 }
                 Asking::Wider(pages) => inner.found_wider(runs, number, pages),
                 Asking::Alone => {
-                    return self.come_back(inner, runs, (cpu, key), number, Some(tried), walks);
+                    let how = (Some(tried), true);
+                    return self.come_back(inner, runs, (cpu, key), number, how, walks);
                 }
                 // It comes to another run at once, and stays there, whoever finds it, until it sleeps again. With the lock let go in
                 // between, two vCPUs that find it by different mappings might take it from each other for ever.
@@ -2495,7 +2573,7 @@ impl Cache {
                 if inner.changed.contains_key(&key.frame) || inner.recent.overtook(key, since) {
                     return Turn::Never;
                 }
-                self.join(inner, runs, cpu, key, Some(tried), walks)
+                self.join(inner, runs, cpu, key, (Some(tried), true), walks)
             }
         }
     }
@@ -2512,20 +2590,42 @@ impl Cache {
         runs: &Runs,
         (cpu, key): (usize, &Key),
         from: u32,
-        tried: Option<&[u32]>,
+        (tried, may_join): (Option<&[u32]>, bool),
         walks: &mut dyn Walks,
     ) -> Turn {
         let Some(whose) = runs.run(from).map(|run| run.whose) else {
             return Turn::Again;
         };
         let alone = split(runs, from, Vec::from([*key]));
-        match inner.run_for(runs, cpu, whose, (Some(from), tried), walks) {
+        let mut found = [Asked::new(*key)];
+        walks.look(&mut found);
+        let table = table_of(&found[0]);
+        // Or it might go back and forth between two of them.
+        if let Some(table) = table
+            && let Some(mut run) = runs.run(from)
+        {
+            run.lacked = run.lacked.but(table, true);
+        }
+        match inner.run_for(
+            runs,
+            cpu,
+            (whose, table.filter(|_| may_join)),
+            (Some(from), tried),
+            walks,
+        ) {
             Comes::Look(numbers) => Turn::Look(numbers),
             // Unless the new one is for other mappings than this.
             Comes::New => match self.finds(inner, runs, (cpu, from), *key, walks) {
-                Some(_) => alone.map_or(Turn::Again, Turn::Part),
+                Some(_) => {
+                    let alone = self.leaves(inner, runs, (key, may_join), alone, walks);
+                    alone.map_or(Turn::Again, Turn::Part)
+                }
                 None => Turn::Again,
             },
+            Comes::Near(number) => alone.map_or(Turn::Again, |mut alone| {
+                (alone.to, alone.joins) = (Some(number), true);
+                Turn::Part(alone)
+            }),
             Comes::To(number) => {
                 alone.map_or(Turn::Again, |alone| Turn::Part(alone.found_by(cpu, number)))
             }
@@ -2563,7 +2663,7 @@ impl Cache {
         runs: &Runs,
         cpu: usize,
         key: &Key,
-        tried: Option<&[u32]>,
+        (tried, may_join): (Option<&[u32]>, bool),
         walks: &mut dyn Walks,
     ) -> Turn {
         let (times, begun) = (runs.vcpu(cpu).times, runs.begun());
@@ -2575,8 +2675,9 @@ impl Cache {
         };
         let is_common = by.global && !key.ctx.has(Ctx::EL1);
         let whose = (key.ctx, addresses(key), is_common);
-        let number = match inner.run_for(runs, cpu, whose, (None, tried), walks) {
-            Comes::To(number) => number,
+        let table = table_of(&found[0]).filter(|_| may_join);
+        let number = match inner.run_for(runs, cpu, (whose, table), (None, tried), walks) {
+            Comes::To(number) | Comes::Near(number) => number,
             Comes::Look(numbers) => return Turn::Look(numbers),
             Comes::New => {
                 let number = inner.runs.as_mut().and_then(|names| names.make(whose));
@@ -2656,6 +2757,57 @@ impl Cache {
         Turn::Again
     }
 
+    /// What [`apart`] and [`split`] say, and to which run it goes. The vCPU's tables lead to `key`, so its table lacks either those that
+    /// leave or those that stay. A run whose pages the same tables lack takes them. If there is none, but one for those that
+    /// would stay, and these are few, they leave instead: each time a run was parted there would be one more of the same kind.
+    fn leaves(
+        &self,
+        inner: &Inner,
+        runs: &Runs,
+        (key, may_join): (&Key, bool),
+        parting: Option<Parting>,
+        walks: &mut dyn Walks,
+    ) -> Option<Parting> {
+        let mut parting = parting?;
+        if parting.sleeps || !may_join {
+            return Some(parting);
+        }
+        let mut found = [Asked::new(*key)];
+        walks.look(&mut found);
+        let Some(table) = table_of(&found[0]) else {
+            return Some(parting);
+        };
+        let lacks = !parting.pages.contains(key);
+        let (whose, others) = {
+            let run = runs.run(parting.from)?;
+            let others = run.pages.all.len().saturating_sub(parting.pages.len());
+            let its = run.pages.iter().map(|(key, _)| key);
+            let its = its.filter(|key| others <= FEW && !parting.pages.contains(key));
+            (run.whose, its.collect::<Vec<Key>>())
+        };
+        let numbers = inner.runs.as_ref()?.at.get(&whose)?;
+        let takes = |lacked: Lacked, many: usize| {
+            let mut newest = numbers.iter().rev().take(SEARCHED).copied();
+            newest.find(|&to| {
+                let run = runs.run(to).filter(|run| run.lacked.is_as(&lacked));
+                let pages = run.map_or(0, |run| run.pages.all.len());
+                to != parting.from && pages != 0 && pages + many <= most_pages(whose)
+            })
+        };
+        let [mut leave, mut stay] = [lacks, !lacks].map(|lacks| parting.lacked.but(table, lacks));
+        parting.to = takes(leave, parting.pages.len());
+        if parting.to.is_none()
+            && !others.is_empty()
+            && let Some(to) = takes(stay, others.len())
+        {
+            (parting.to, parting.pages) = (Some(to), others);
+            (leave, stay) = (stay, leave);
+        }
+        (parting.lacked, parting.joins) = (leave, parting.to.is_some());
+        runs.run(parting.from)?.lacked = stay;
+        Some(parting)
+    }
+
     /// The first of some pages that leave a run together gets a run of its own, where the others [follow](Cache::part_on). Whoever has the
     /// mark has found all, so it has both from now on, and nobody has to let go.
     fn part_first(&self, inner: &mut Inner, key: Key, mut parting: Parting) -> Option<Parting> {
@@ -2704,6 +2856,7 @@ impl Cache {
             }
         }
         to.left = run.left.max(vcpus.left.1);
+        to.lacked = parting.lacked;
         drop((vcpus, run, to));
         parting.to = Some(new);
         self.goes_on(inner, key, parting)
@@ -2847,7 +3000,7 @@ impl Cache {
         {
             code.set_came(code.came().max(left));
         }
-        if finder.is_some()
+        if (finder.is_some() || parting.joins)
             && let Some(code) = inner.code_at(&key)
         {
             // Those of the run that it leads to, and that lead to it, came one by one before it. If it was noted already, that is for a
@@ -3158,6 +3311,12 @@ impl Mapping {
 }
 
 impl Inner {
+    /// Whether a page sleeps and its bytes, or what its address means, may have changed since: then who has found it may not wake it.
+    fn is_overtaken(&self, key: &Key, since: Moment) -> bool {
+        self.pages.get(key).is_some_and(|page| page.asleep)
+            && (self.changed.contains_key(&key.frame) || self.recent.overtook(key, since))
+    }
+
     /// As [`Runs::ask`]. Notes the larger mappings by which the vCPU has found pages. Whoever drops one looks for them under the
     /// cache's lock, so this is done with it, and then the vCPU walks again.
     fn ask(
@@ -3203,7 +3362,7 @@ impl Inner {
         &mut self,
         runs: &Runs,
         cpu: usize,
-        whose: Whose,
+        (whose, table): (Whose, Option<u64>),
         (from, tried): (Option<u32>, Option<&[u32]>),
         walks: &mut dyn Walks,
     ) -> Comes {
@@ -3211,12 +3370,7 @@ impl Inner {
             return Comes::New;
         };
         let numbers = names.at.get(&whose).map_or(&[][..], Vec::as_slice);
-        let is_kernels = whose.0.has(Ctx::EL1);
-        let most = if is_kernels {
-            MOST_OF_KERNEL
-        } else {
-            MOST_PAGES
-        };
+        let most = most_pages(whose);
         // How many pages it has, if there is room for another.
         let pages = |number: &u32| {
             if from == Some(*number) {
@@ -3225,7 +3379,6 @@ impl Inner {
             let run = runs.run(*number).filter(|run| run.whose == whose)?;
             Some(run.pages.all.len()).filter(|pages| *pages < most)
         };
-        let has_room = |number: &u32| pages(number).is_some();
         let marked: Vec<u32> = {
             let vcpu = runs.vcpu(cpu);
             let space = vcpu.space(whose);
@@ -3243,7 +3396,22 @@ impl Inner {
         if let Some((_, own)) = of_marked.max() {
             return Comes::To(own);
         }
-        let newest = numbers.iter().rev().copied().filter(has_room);
+        // If it is known of all that its table lacks their pages, it gets a new one. The vCPU may just have been refused the one that it goes
+        // to near: then it parts that one next, and the page is with those that its table has. With a run of its own each such page
+        // would stay by itself.
+        let many = table.map_or(LOOKED_AT, |_| SEARCHED);
+        let newest = numbers.iter().rev().take(many).filter_map(|number| {
+            let run = runs.run(*number)?;
+            let pages = run.pages.all.len();
+            let has_room = run.whose == whose && pages < most && from != Some(*number);
+            let may_have = table.is_none_or(|table| !run.lacked.has(table));
+            (has_room && may_have).then_some((pages, *number))
+        });
+        let newest: Vec<(usize, u32)> = newest.collect();
+        let mut nears = newest.clone();
+        nears.retain(|(pages, _)| *pages != 0 && table.is_some());
+        nears.sort_unstable();
+        let newest = newest.into_iter().map(|(_, number)| number);
         let mut newest: Vec<u32> = newest.take(LOOKED_AT).collect();
         if let Some(tried) = tried {
             newest.retain(|number| !tried.contains(number));
@@ -3252,7 +3420,25 @@ impl Inner {
             }
         }
         let may = |number: &u32| matches!(self.ask(runs, (cpu, *number), None, walks), Asking::In);
-        newest.into_iter().find(may).map_or(Comes::New, Comes::To)
+        let own = newest.into_iter().find(may).map(Comes::To);
+        if let Some(own) = own {
+            return own;
+        }
+        // A program that begins has no page of those that others have there by themselves. Its page would take the marks of such a run from
+        // all of them, and leave it again.
+        while let (Some((_, number)), Some(table)) = (nears.pop(), table) {
+            let mut first: Vec<Asked> = runs.run(number).map_or_else(Vec::new, |run| {
+                run.others(None, None).take(FEW).map(Asked::new).collect()
+            });
+            walks.look(&mut first);
+            if first.iter().any(|page| page.found.is_some()) {
+                return Comes::Near(number);
+            }
+            if let Some(mut run) = runs.run(number) {
+                run.lacked = run.lacked.but(table, true);
+            }
+        }
+        Comes::New
     }
 
     /// A page is gone, or asleep, and leaves its run. The last step, when nothing leads to its units any more, `gone` or not. Whoever walks
@@ -3540,5 +3726,20 @@ mod tests {
             let all = lists.iter().flatten().map(|page| page.key);
             assert!(all.eq((0..pages as u64).map(key)));
         }
+    }
+
+    #[test]
+    fn a_run_forgets_the_table_that_was_seen_first() {
+        let of = |tables: &[u64]| {
+            let all = tables.iter();
+            all.fold(Lacked::NONE, |all, &table| all.but(table, true))
+        };
+        assert!(of(&[9, 1]).is_as(&of(&[1, 9])) && !of(&[9, 1]).is_as(&of(&[9])));
+        assert!(of(&[9, 1, 2, 3, 4]).is_as(&of(&[1, 2, 3, 4])));
+        let again = of(&[9, 1, 2, 9, 3, 4]);
+        assert!(again.is_as(&of(&[2, 9, 3, 4])), "it was seen again");
+        assert!(again.but(9, false).is_as(&of(&[2, 3, 4])));
+        assert!(again.but(7, false).is_as(&again));
+        assert!(of(&[5]).but(5, false).is_as(&Lacked::NONE));
     }
 }

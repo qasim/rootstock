@@ -61,6 +61,8 @@ const NOT_YET: &[&str] = &[
     "cache/runs.rs MANY",
     // Without its table's word a run is walked to, page by page, and the asks count those.
     "cache/runs.rs TABLES",
+    // A table more that lacks pages of a run has another forgotten, and the run is parted for that one's sake once more.
+    "cache/runs.rs LACKED",
     // What was late before is waited for once more.
     "cache/store/fetch.rs LATE",
     // Who doesn't wait for the file makes the unit, which is in it.
@@ -208,6 +210,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "cache/runs.rs FEW",
             "cache/runs.rs LOOKED_AT",
             "cache/runs.rs PIECE",
+            "cache/runs.rs SEARCHED",
             "cache/runs.rs TOGETHER",
             "cache/stretch.rs WIDE",
             "image/side.rs MOST",
@@ -267,6 +270,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "monitor/walk.rs LONGEST",
             "monitor/walk.rs PAGES",
             "cache/lib.rs TURNS",
+            "cache/runs.rs ROUNDS",
             "cache/runs.rs TRIES",
             "cache/store.rs MOST_RECORDS",
             "cache/store/kept.rs OLD",
