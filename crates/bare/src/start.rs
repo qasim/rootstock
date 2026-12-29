@@ -12,7 +12,15 @@ use crate::{cases, mmu, programs, psci};
 /// A case has the times of eight parts on it, 2 KiB each, and moves them about.
 const STACK: usize = 1 << STACK_BITS;
 const STACK_BITS: u32 = 16;
-pub(crate) const CPUS: usize = 8;
+/// The most vCPUs that a case has. No program has as many.
+pub(crate) const CPUS: usize = 14;
+const _: () = {
+    let mut n = 0;
+    while n < CASES.len() {
+        assert!(CASES[n].cpus as usize <= CPUS, "its vCPUs have no stacks");
+        n += 1;
+    }
+};
 
 /// A stack for each vCPU. Aligned, so that a stack pointer tells whose it is.
 #[repr(C, align(0x10000))]
