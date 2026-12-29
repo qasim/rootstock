@@ -2713,7 +2713,7 @@ fn a_misaligned_access_is_told_as_a_write_if_it_reads_nothing() {
                 user: false,
             };
             machine.unaligned = Some(Access { va: 0, write: read });
-            let answer = without_address(vcpu, machine, 0, reach);
+            let answer = without_address(vcpu, machine, (0, reach), false);
             assert!(answer == AfterFault::Next(Next::Leave));
             assert_eq!(machine.unaligned, Some(Access { va, write: !read }));
         }
@@ -2738,6 +2738,32 @@ fn an_access_that_is_not_canonical_faults_at_the_first_such_address() {
     assert_eq!(first(end, 1), Some(end));
     assert_eq!(first(start - 1, 8), Some(start - 1));
     assert_eq!((first(start, 16), first(u64::MAX, 16)), (None, None));
+}
+
+#[test]
+fn an_access_that_has_no_place_in_a_wide_machine_faults_at_the_first_such_address() {
+    let first = |va, bytes, user| {
+        let reach = Reach {
+            va,
+            bytes,
+            read: true,
+            write: false,
+            user,
+        };
+        without_place(reach, user)
+    };
+    let (end, start) = (1 << 48, !0 << 48);
+    // All of the low half has one, where x86's addresses go round to 0 too.
+    assert_eq!(first((1 << 47) - 8, 16, true), None);
+    assert_eq!(first(end - 8, 8, true), None);
+    assert_eq!(first(end - 8, 16, true), Some(end));
+    assert_eq!(first(start, 8, true), Some(start));
+    // The kernel's have none in the low half, and none in their own's last TiB.
+    let last = wide::SHIFT.wrapping_neg();
+    assert_eq!(first(0x1000, 8, false), Some(0x1000));
+    assert_eq!(first(start, 8, false), None);
+    assert_eq!(first(last - 8, 8, false), None);
+    assert_eq!(first(last - 8, 16, false), Some(last));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The ARM CPU's state between its place in memory and the host's registers.
 
 use cache::{InRegion, Origin};
-use state::{ARITHMETIC, Cpu, Flags, Plan, of_values, to_arm, to_eflags};
+use state::{ARITHMETIC, Cpu, Flags, Plan, of_values, to_arm, to_eflags, wide};
 use unit::{FlagsAt, Made, RegisterMap};
 
 use crate::Frame;
@@ -349,6 +349,19 @@ pub(crate) fn has_flags(cpu: &Cpu, flags: FlagsAt) -> bool {
 /// Whether a vCPU may go on at a row with these `flags`, in a unit that counts on these [zeros](unit::Unit::low).
 pub(crate) fn may_go_on(cpu: &Cpu, flags: FlagsAt, low: [u32; 2]) -> bool {
     has_flags(cpu, flags) && (low == [0; 2] || has_zeros(low, |arm| cpu.v[arm]))
+}
+
+/// Whether a vCPU of a wide machine may go on in the middle of a unit of EL1 or of EL0: what the unit has asked about an address before
+/// holds for any that these registers have now, wherever the vCPU has got them (docs/interfaces.md, section 8).
+#[must_use]
+pub fn have_been_asked(cpu: &Cpu, el1: bool) -> bool {
+    let number = if el1 {
+        wide::KERNELS_NUMBER
+    } else {
+        wide::USERS_NUMBER
+    };
+    let asks = |va: u64| (va >> wide::NUMBER) as u8 == number;
+    !asks(cpu.sp) && !cpu.x.iter().any(|&va| asks(va))
 }
 
 /// Whether the vector registers have the zeros that a unit [counts on](unit::Unit::low). A program may have changed them since the
@@ -859,6 +872,26 @@ mod tests {
                             "{arm} {from}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_address_in_the_monitors_part_keeps_a_vcpu_of_a_wide_machine_out() {
+        let [users, kernels] = [300 << 39, 0xffff << 48 | 298 << 39];
+        for (el1, inside, others) in [(false, users, kernels), (true, kernels, users)] {
+            for n in 0..32 {
+                let mut cpu = Cpu::RESET;
+                for (va, may) in [
+                    (inside, false),
+                    (inside + (1 << 39) - 1, false),
+                    (inside - 1, true),
+                    (inside + (2 << 39), true),
+                    (others, true),
+                ] {
+                    *cpu.x.get_mut(n).unwrap_or(&mut cpu.sp) = va;
+                    assert_eq!(have_been_asked(&cpu, el1), may, "{n} {va:#x}");
                 }
             }
         }

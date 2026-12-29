@@ -24,7 +24,7 @@ use cache::{
     PlaceError, SiteId, Table, Took, Walks, WayBack,
 };
 use regret::{Bound, locks};
-use state::{Cpu, Plan, Ready, Vcpu, host::RETURNS};
+use state::{Cpu, Plan, Ready, Vcpu, host::RETURNS, wide};
 use unit::notes::Notes;
 use unit::{AWAY, Ctx, FlagsAt, Malformed, SpaceId, Stub, Unit, Words};
 
@@ -38,7 +38,7 @@ pub use host::{
     Access, AfterFault, CodePage, Exception, Fault, Frame, Host, Left, Memory, Next, PAGE_WORDS,
     Part, Reach, SysReg, Translate, Undone,
 };
-pub use registers::{Aside, Homes, give, take};
+pub use registers::{Aside, Homes, give, have_been_asked, take};
 pub use unit::{Hints, NoPeek, Peek};
 
 /// Why a vCPU does not go on.
@@ -573,7 +573,9 @@ impl<'a> Runtime<'a> {
                 };
                 new.comes();
                 new.keep(places, number);
-                registers::may_go_on(&vcpu.cpu, row.row.flags, row.low).then_some(Start::Row)
+                let may = registers::may_go_on(&vcpu.cpu, row.row.flags, row.low)
+                    && (!exits.plan.wide || have_been_asked(&vcpu.cpu, ctx.has(Ctx::EL1)));
+                may.then_some(Start::Row)
             };
             if let Some(found) = find_first(host) {
                 if !key.ctx.has(Ctx::EL1) {
@@ -767,7 +769,8 @@ impl<'a> Runtime<'a> {
             return false;
         }
         came.comes();
-        registers::may_go_on(cpu, came.flags, came.low)
+        let may = registers::may_go_on(cpu, came.flags, came.low);
+        may && (!self.exits.plan.wide || have_been_asked(cpu, ctx.has(Ctx::EL1)))
     }
 
     /// Notes where the vCPU was stopped by an interrupt or a fault, as it will mostly come back there.
@@ -1077,7 +1080,7 @@ impl<'a> Runtime<'a> {
                             return Way::Stop(Stopped::Lost(rip));
                         };
                         tag = is_tagged(vcpu, reach);
-                        without_address(vcpu, host, word, reach)
+                        without_address(vcpu, host, (word, reach), self.exits.plan.wide)
                     };
                     let way = match answer {
                         // The registers have gone to places where a region has something else.
@@ -1597,11 +1600,21 @@ fn is_here_for_tag(vcpu: &Vcpu, reach: Reach) -> bool {
 }
 
 /// What a fault was for that the CPU told no address of.
-fn without_address(vcpu: &mut Vcpu, host: &mut impl Host, word: u32, reach: Reach) -> AfterFault {
+fn without_address(
+    vcpu: &mut Vcpu,
+    host: &mut impl Host,
+    (word, reach): (u32, Reach),
+    is_wide: bool,
+) -> AfterFault {
     let Reach {
         va, read, write, ..
     } = reach;
-    if let Some(end) = not_canonical(reach) {
+    let missing = if is_wide {
+        without_place(reach, reach.user || !vcpu.private.ctx.has(Ctx::EL1))
+    } else {
+        not_canonical(reach)
+    };
+    if let Some(end) = missing {
         // x86 looks at all addresses of an access before the tables. ARM goes by the first that fails,
         // and that may be one before the end of the low half.
         let before = end != va && host.read(vcpu, va, &mut [0]).is_err();
@@ -1615,6 +1628,22 @@ fn without_address(vcpu: &mut Vcpu, host: &mut impl Host, word: u32, reach: Reac
         host.exception(vcpu, Exception::Unaligned(Access { va, write }))
             .into()
     }
+}
+
+/// [`not_canonical`] for a wide machine, where something is added to the address, by the rights of EL0 or EL1. Its accesses may also go
+/// round the end of x86's addresses.
+fn without_place(reach: Reach, users: bool) -> Option<u64> {
+    let added = if users { wide::EL0 } else { wide::EL1 };
+    let has_place = |va: u64| {
+        let at = va.wrapping_add(added).cast_signed();
+        at << 16 >> 16 == at
+    };
+    let last = reach.va.wrapping_add(reach.bytes.saturating_sub(1));
+    if !has_place(reach.va) {
+        return Some(reach.va);
+    }
+    // All of an access lies in two pages at most.
+    (!has_place(last)).then_some(last & !0xfff)
 }
 
 /// The first of the addresses that x86 has no page for whatever the tables say: bits 63 to 47 differ.
