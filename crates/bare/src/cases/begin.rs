@@ -16,7 +16,7 @@ use crate::cases::common::{RET, write};
 use crate::cases::{Samples, now};
 use crate::cpu::{DONE, Frame, SVC, enter, user};
 use crate::mmu::{
-    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, Tables, USER, UXN, VALID, climb, firmware,
+    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, Tables, USER, UXN, VALID, WIDE, climb, firmware,
     fresh, physical, reach, settle, use_low,
 };
 
@@ -69,8 +69,9 @@ const WRITE: u64 = 1;
 const CALL: u64 = 2;
 const KERNEL: u64 = 4;
 
-/// Of each space: the root, the table below it, those of its data, and the pages that are its own.
-const SPACE_PAGES: u64 = (2 + DATA_PARTS + COPIES + ZEROS) as u64;
+/// Of each space: the root, the table below it, those of its data, and the pages that are its own. With 48 bits of address, the table
+/// above that root is the last.
+const SPACE_PAGES: u64 = (2 + DATA_PARTS + COPIES + ZEROS + WIDE as usize) as u64;
 /// More than the second level of any CPU's caches has.
 const OTHER_DATA: u64 = 8 << 20;
 
@@ -656,8 +657,13 @@ impl Space {
         for part in 0..LIBRARIES as u64 {
             put(below, 64 + part, (libraries + part * PAGE) | VALID | TABLE);
         }
+        let mut first = self.root;
+        if WIDE {
+            first = self.page(SPACE_PAGES as usize - 1);
+            put(first, 0, self.root | VALID | TABLE);
+        }
         settle();
-        set!("ttbr0_el1", self.root | self.asid << 48);
+        set!("ttbr0_el1", first | self.asid << 48);
     }
 
     /// Has the program do a part of the list, and is its kernel meanwhile, which does `more` each time.

@@ -8,13 +8,21 @@ use core::iter::once;
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
-use abi::MONITOR_SLOTS;
+use abi::{MONITOR_SLOTS, WIDE_SLOT};
 use bare::{LOAD, RAM};
 
 use crate::start::Started;
 
-/// Where physical address 0 is in the high half: in reach of 47 bits and of 39.
-pub(crate) const HIGH: u64 = 0xffff_ff80_0000_0000;
+/// Whether both halves have 48 bits of address.
+pub(crate) const WIDE: bool = cfg!(feature = "wide");
+/// Where physical address 0 is in the high half: in reach of 47 bits and of 39, or as Linux has it with 48.
+pub(crate) const HIGH: u64 = if WIDE {
+    0xffff_0000_0000_0000
+} else {
+    0xffff_ff80_0000_0000
+};
+/// The level of a root.
+const FIRST: u32 = if WIDE { 0 } else { 1 };
 /// Memory for tables and test pages: the rest of the RAM behind this.
 const POOL: u64 = RAM + (64 << 20);
 static USED: AtomicU64 = AtomicU64::new(0);
@@ -85,8 +93,11 @@ impl Granule {
         1 << (self.bits() + (3 - level) * (self.bits() - 3))
     }
 
-    /// Bits of an address below a root at level 1: 39 or 47.
+    /// Bits of an address below a root: 39 or 47 at level 1, and 48 at level 0.
     pub(crate) const fn reach(self) -> u32 {
+        if WIDE {
+            return 48;
+        }
         self.bits() + 3 * (self.bits() - 3)
     }
 
@@ -114,7 +125,24 @@ pub(crate) fn fresh(pages: u64) -> u64 {
     at
 }
 
-/// One half's page tables. The root is at level 1.
+/// Whether none of the places that the monitor may have is where the CPU has this address.
+fn is_free(va: u64) -> bool {
+    let at = match (WIDE, va >> 48) {
+        (false, _) if va >> 47 == 0 => return true,
+        (false, _) => va,
+        // As docs/interfaces.md, section 8, has it.
+        (true, 0) => va.wrapping_sub(1 << 47),
+        (true, _) => va.wrapping_add((1 << 47) + (1 << 40)),
+    };
+    let slot = at >> 39 & 511;
+    if WIDE {
+        slot != WIDE_SLOT
+    } else {
+        !MONITOR_SLOTS.contains(&slot)
+    }
+}
+
+/// One half's page tables. The root is at level 1, or at 0 if they have 48 bits of address.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Tables {
     pub(crate) granule: Granule,
@@ -132,12 +160,9 @@ impl Tables {
     /// The place of an address's entry at `level`, with the tables above it, which are made where
     /// they are missing.
     pub(crate) fn place(&self, va: u64, level: u32) -> *mut u64 {
-        assert!(
-            va >> 47 == 0 || !MONITOR_SLOTS.contains(&(va >> 39 & 511)),
-            "{va:#x} may be the monitor's"
-        );
+        assert!(is_free(va), "{va:#x} may be the monitor's");
         let mut table = self.root;
-        for above in 1..level {
+        for above in FIRST..level {
             let entry = self.index(table, va, above);
             // SAFETY: an entry of a table of ours.
             let next = unsafe { entry.read_volatile() };
@@ -153,6 +178,8 @@ impl Tables {
     }
 
     fn index(&self, table: u64, va: u64, level: u32) -> *mut u64 {
+        // No address has more bits, and a root may have two entries.
+        let va = va & ((1 << self.granule.reach()) - 1);
         let index = va / self.granule.entry(level) % (self.granule.page() / 8);
         reach(table + index * 8)
     }

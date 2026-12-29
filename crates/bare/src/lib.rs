@@ -215,6 +215,7 @@ pub const CASES: &[Case] = cases! {
     "range" 2
     "relay" 2 x86 18
     "page" 4
+    "parts" 1
     "fill" 4
     "ends" 4
     "slept" 4
@@ -231,6 +232,7 @@ pub const CASES: &[Case] = cases! {
     "straight" 1
     "ways" 1
     "crowd" 8
+    "copies" 1
     "queue" 14
     "queue-of-8" 8
     "retain" 8

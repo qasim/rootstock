@@ -13,6 +13,10 @@ abi.workspace = true
 disk.workspace = true
 litmus.workspace = true
 
+[features]
+# The kernel has 48 bits of address, for a wide machine: `Boot::wide`.
+wide = []
+
 [lints]
 workspace = true
 

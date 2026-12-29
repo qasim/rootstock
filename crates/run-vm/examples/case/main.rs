@@ -1,4 +1,4 @@
-//! Runs the measuring programs of [`bare`] on one or more monitors, by turns: `case PROGRAMS [--counts | --small-pages | --code | --file | --forgotten | --rest | --own | --x86 KERNEL | --rounds N]
+//! Runs the measuring programs of [`bare`] on one or more monitors, by turns: `case [--wide] PROGRAMS [--counts | --small-pages | --code | --file | --forgotten | --rest | --own | --x86 KERNEL | --rounds N]
 //! MONITOR... -- [NAME...]`. `cargo xtask case` builds the files and starts this. With `--counts`, ROOTSTOCK_TIMELINE=FILE leaves what each vCPU did when in
 //! FILE-NAME, one for each case: the form is in the monitor's `timeline.rs`. With `--rest` each monitor starts with an empty translation
 //! file, once with some seconds of rest in the case and behind it and once with none, and then once more with what is in that file. With `--own`
@@ -111,6 +111,10 @@ mod on_kvm {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let at = args.iter().position(|&arg| arg == "--");
         let (files, names) = args.split_at(at.unwrap_or(args.len()));
+        let (is_wide, files) = match files {
+            ["--wide", rest @ ..] => (true, rest),
+            _ => (false, files),
+        };
         let names = names.get(1..).unwrap_or_default();
         let (programs, how, monitors) = match files {
             [programs, "--x86", _, monitors @ ..] => (programs, "--x86", monitors),
@@ -119,7 +123,7 @@ mod on_kvm {
             [programs, monitors @ ..] => (programs, "", monitors),
             [] => {
                 return Err(
-                    "usage: case PROGRAMS [--counts | --small-pages | --code | --file | --forgotten | --rest | --own | --x86 KERNEL | --rounds N] MONITOR... -- [NAME...]"
+                    "usage: case [--wide] PROGRAMS [--counts | --small-pages | --code | --file | --forgotten | --rest | --own | --x86 KERNEL | --rounds N] MONITOR... -- [NAME...]"
                         .into(),
                 );
             }
@@ -136,7 +140,10 @@ mod on_kvm {
             [_, "--rounds", rounds, ..] => Some(rounds.parse()?),
             _ => None,
         };
-        let programs = std::fs::read(programs)?;
+        let programs = Programs {
+            file: std::fs::read(programs)?,
+            is_wide,
+        };
         let loaded: Vec<_> = monitors
             .iter()
             .map(|file| monitor(file))
@@ -361,6 +368,13 @@ mod on_kvm {
         })
     }
 
+    /// The file of `bare`.
+    struct Programs {
+        file: Vec<u8>,
+        /// Their kernel has 48 bits of address, and so a wide machine.
+        is_wide: bool,
+    }
+
     /// Where a case runs.
     #[derive(Clone, Copy)]
     struct Place<'a> {
@@ -424,7 +438,7 @@ mod on_kvm {
 
     fn run(
         place: Place<'_>,
-        programs: &[u8],
+        programs: &Programs,
         number: usize,
         case: &Case,
         look: Look,
@@ -501,7 +515,8 @@ mod on_kvm {
             at: RAM,
             len: FAR + FAR_LEN - RAM,
         };
-        machine.load.push((LOAD, programs.to_vec()));
+        machine.load.push((LOAD, programs.file.clone()));
+        machine.wide = programs.is_wide;
         machine.arm_entry = LOAD;
         machine.arm_x0 = (PROGRAMS.len() + number) as u64;
         if place.is_x86 {

@@ -103,11 +103,48 @@ pub(crate) fn of_program(
     machine
 }
 
-/// Where a program's run is not what the chip's was, as text.
-pub(crate) fn judge(program: &Program, outcome: &Outcome) -> Option<String> {
+/// What a kernel with 48 bits of address wrote, as the chip's would have: those recordings are of one with 47, which has the same memory at
+/// other addresses.
+fn with_47_bits(text: &str) -> String {
+    const APART: u64 = 0xff80_0000_0000;
+    let is_digit = |letter: char| letter.is_ascii_hexdigit();
+    text.split_inclusive(|letter| !is_digit(letter))
+        .map(|part| {
+            let (number, rest) = part.split_at(part.rfind(is_digit).map_or(0, |last| last + 1));
+            match u64::from_str_radix(number, 16) {
+                // Bits 56 to 63 may be a tag.
+                Ok(at) if number.len() == 16 && at >> 47 & 511 == 0x1fe => {
+                    format!("{:016x}{rest}", at + APART)
+                }
+                _ => part.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// Without the addresses where the halves end: another one with 48 bits.
+fn without_ends(text: &str) -> String {
+    let ends = ["nothing above the low", "nothing below the high"];
+    text.lines()
+        .map(|line| match line.split_once(" far ") {
+            Some((begin, rest)) if ends.iter().any(|end| line.contains(end)) => {
+                let rest = rest.split_once(',').map_or("", |its| its.1);
+                format!("{begin}{rest}\n")
+            }
+            _ => format!("{line}\n"),
+        })
+        .collect()
+}
+
+/// Where a program's run is not what the chip's was, as text. `is_wide`: its kernel has 48 bits of address.
+pub(crate) fn judge(program: &Program, outcome: &Outcome, is_wide: bool) -> Option<String> {
     let mut text = String::new();
-    let given = compared(&outcome.console);
-    let expected = excused(&compared(program.answer), &given);
+    let mut given = compared(&outcome.console);
+    let mut answer = compared(program.answer);
+    if is_wide {
+        (given, answer) = (without_ends(&with_47_bits(&given)), without_ends(&answer));
+    }
+    let expected = excused(&answer, &given);
     if let Some(difference) = differences(&expected, &given) {
         writeln!(text, "{difference}").unwrap();
     }

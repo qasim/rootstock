@@ -25,7 +25,8 @@ use super::regions::{Lock, Random};
 use crate::cpu::{Frame, SVC, enter};
 use crate::gic::{self, VIRTUAL, acknowledge, end};
 use crate::mmu::{
-    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, USER, UXN, VALID, climb, fresh, reach, use_low,
+    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, USER, UXN, VALID, WIDE, climb, fresh, reach,
+    use_low,
 };
 use crate::programs::{EFFORT, each_took, now};
 use crate::psci::cpu_off;
@@ -458,6 +459,10 @@ impl System {
         let [first, second, last] = its.tables;
         put(second, index(LOW, 2), last | VALID | TABLE);
         put(first, index(LOW, 1), second | VALID | TABLE);
+        if WIDE {
+            // The root has 48 bits above it. Its first entry stands for nothing that a program has, so it can be both levels.
+            put(first, index(LOW, 0), first | VALID | TABLE);
+        }
         its.absent = ALL;
         if random.below(2) == 0 {
             for part in 0..=REGION {
@@ -551,6 +556,7 @@ impl System {
                     return;
                 }
                 // From the root down, and only the ASID as a whole is dropped, later.
+                put(its.tables[0], index(LOW, 0), 0);
                 put(its.tables[0], index(LOW, 1), 0);
                 // SAFETY: only waits.
                 unsafe { asm!("dsb ishst") };

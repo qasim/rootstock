@@ -18,7 +18,7 @@ use super::{EFFORT, now};
 use crate::cpu::{Frame, SVC, enter, user};
 use crate::gic::{self, ENABLE, VIRTUAL, acknowledge, end, mark};
 use crate::mmu::{
-    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, USER, VALID, climb, fresh, reach, settle,
+    Granule, MEMORY, NOT_GLOBAL, READ_ONLY, TABLE, USER, VALID, WIDE, climb, fresh, reach, settle,
 };
 use crate::psci::cpu_off;
 
@@ -692,6 +692,10 @@ impl System {
         };
         self.asids |= 1 << asid;
         write(root + (BASE >> 36) * 8, middle | VALID | TABLE);
+        if WIDE {
+            // The root has 48 bits above it. Its first entry stands for nothing that a process has, so it can be both levels.
+            write(root, root | VALID | TABLE);
+        }
         write(middle + (BASE >> 25 & 2047) * 8, leaf | VALID | TABLE);
         let us = if is_short {
             200 + self.random.below(10_000)

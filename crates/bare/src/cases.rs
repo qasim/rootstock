@@ -20,6 +20,7 @@ mod busy;
 mod calls;
 mod click;
 pub(crate) mod common;
+mod copies;
 mod crowd;
 mod device;
 mod disk;
@@ -43,6 +44,7 @@ mod lookup;
 mod own_page;
 mod page;
 mod pairs;
+mod parts;
 mod queue;
 mod range;
 mod relay;
@@ -78,6 +80,7 @@ pub(crate) fn run(number: usize, name: &str) {
         "busy" => busy::run(false),
         "starved" => busy::run(true),
         "calls" => calls::run(),
+        "copies" => copies::run(),
         "crowd" => crowd::run(),
         "day" => apps::day(),
         "device" => device::run(),
@@ -111,6 +114,7 @@ pub(crate) fn run(number: usize, name: &str) {
         "switch" => switch::run(),
         "page" => page::run(),
         "pairs" => pairs::run(),
+        "parts" => parts::run(),
         "tiny" => tiny::run(),
         "queue" => queue::run(14),
         "queue-of-8" => queue::run(8),
