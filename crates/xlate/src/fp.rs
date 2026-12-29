@@ -152,10 +152,10 @@ impl Emitter<'_> {
             Inst::Fp1 { op, size, vd, vn } => match op {
                 Fp1Op::Sqrt => self.root(size, vd, vn),
                 Fp1Op::RintA => self.round_away(size, vd, vn),
-                Fp1Op::Rint32Z => self.round_within(VCVTTSS2SI, VCVTTSD2SI, false, size, vd, vn),
-                Fp1Op::Rint32X => self.round_within(VCVTSS2SI, VCVTSD2SI, false, size, vd, vn),
-                Fp1Op::Rint64Z => self.round_within(VCVTTSS2SI, VCVTTSD2SI, true, size, vd, vn),
-                Fp1Op::Rint64X => self.round_within(VCVTSS2SI, VCVTSD2SI, true, size, vd, vn),
+                Fp1Op::Rint32Z => self.round_within(TO_ZERO & !QUIET, false, size, vd, vn),
+                Fp1Op::Rint32X => self.round_within(AS_MXCSR, false, size, vd, vn),
+                Fp1Op::Rint64Z => self.round_within(TO_ZERO & !QUIET, true, size, vd, vn),
+                Fp1Op::Rint64X => self.round_within(AS_MXCSR, true, size, vd, vn),
                 Fp1Op::RintN => self.round(TO_EVEN | QUIET, size, vd, vn),
                 Fp1Op::RintM => self.round(DOWN | QUIET, size, vd, vn),
                 Fp1Op::RintP => self.round(UP | QUIET, size, vd, vn),
@@ -930,22 +930,42 @@ impl Emitter<'_> {
         self.vector_write_low(vd, size, to);
     }
 
-    /// To an integer of 32 or 64 bits, still as a floating-point number. What is not in reach is an
-    /// invalid operation.
-    fn round_within(&mut self, single: Vop, double: Vop, wide: bool, size: Size, vd: V, vn: V) {
-        let [t, u, w] = self.vector_scratch();
+    /// To an integer of 32 or 64 bits, still as a floating-point number. What is out of reach becomes the smallest
+    /// integer, and so does a NaN. JavaScript engines ask with this whether a number is an integer of 32 bits, so that is
+    /// as common [there](Emitter::again_unless_below).
+    fn round_within(&mut self, rounding: u8, wide: bool, size: Size, vd: V, vn: V) {
+        let [t, _, w] = self.vector_scratch();
+        let exponent = if wide { 63 } else { 31 };
         let n = self.vector_read_low(vn, size, t);
+        // Of these alone some have bits behind the point next to the limit, and may be rounded to it.
+        let near = rounding == AS_MXCSR && size == Size::D && !wide;
+        let limit = power_top(size, exponent) - u32::from(near);
+        if self.is_again() {
+            self.top_bits(size, n);
+            // The runtime tells the smallest integer from its neighbours.
+            let smallest = power_top(size, exponent) | 1 << 31;
+            self.asm
+                .alu_imm(Width::B32, Alu::Cmp, RAX, smallest.cast_signed());
+            self.rare_if(Cc::E);
+            if near {
+                self.asm.alu(Width::B32, Alu::Add, RAX, RAX);
+                self.asm
+                    .alu_imm(Width::B32, Alu::Cmp, RAX, (limit << 1).cast_signed());
+                self.rare_if(Cc::E);
+            }
+            self.tell_invalid();
+            let to = self.vector_dest(vd, t);
+            let smallest = u128::from(power(size, exponent)) | sign(size);
+            let smallest = self.asm.constant(smallest);
+            self.asm.vector(VMOVAPS, to, Xmm(0), smallest);
+            return self.vector_write_low(vd, size, to);
+        }
         self.look_at(size, n);
-        self.asm
-            .general_from(by(size, single, double), width(wide), RAX, n);
-        let sign = self.asm.constant(sign(size));
-        self.asm.vector(VANDPS, u, n, sign);
+        self.again_unless_under(size, n, limit);
         self.zero(w);
-        self.asm
-            .vector_from(by(size, VCVTSI2SS, VCVTSI2SD), width(wide), t, w, RAX);
-        // An integer has no negative zero.
         let to = self.vector_dest(vd, t);
-        self.asm.vector(VORPS, to, t, u);
+        self.asm
+            .vector_imm(by(size, VROUNDSS, VROUNDSD), to, w, n, rounding);
         self.vector_write_low(vd, size, to);
     }
 
@@ -971,12 +991,16 @@ impl Emitter<'_> {
     /// operation. But JavaScript engines convert every number that may be an integer to see if it is one, so what is out
     /// of reach is common.
     fn again_unless_below(&mut self, size: Size, n: Xmm, exponent: i32) {
+        self.again_unless_under(size, n, power_top(size, exponent));
+    }
+
+    /// The same with the [upper bits](Emitter::top_bits) of the limit.
+    fn again_unless_under(&mut self, size: Size, n: Xmm, limit: u32) {
         self.top_bits(size, n);
         // Without the sign.
         self.asm.alu(Width::B32, Alu::Add, RAX, RAX);
-        let limit = power_top(size, exponent) << 1;
         self.asm
-            .alu_imm(Width::B32, Alu::Cmp, RAX, limit.cast_signed());
+            .alu_imm(Width::B32, Alu::Cmp, RAX, (limit << 1).cast_signed());
         self.again_if(Cc::Ae);
     }
 

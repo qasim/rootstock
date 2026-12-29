@@ -736,10 +736,14 @@ fn conversions_to_integers_end_where_those_of_arm_do() {
     let (scalar, vector) = (forms(), vector_forms());
     let all = scalar.iter().chain(&vector);
     let words = all
-        .filter(|(name, _)| name.starts_with("fcvt") || name.starts_with("fjcvt"))
+        .filter(|(name, _)| {
+            ["fcvt", "fjcvt", "frint32", "frint64"]
+                .iter()
+                .any(|of| name.starts_with(of))
+        })
         .flat_map(|(_, words)| words)
         .filter(|&&word| match decode(word) {
-            Inst::FpToInt { .. } | Inst::Fjcvtzs { .. } => true,
+            Inst::FpToInt { .. } | Inst::Fjcvtzs { .. } | Inst::Fp1 { .. } => true,
             Inst::VFixed { to_int, .. } => to_int,
             Inst::V2 { .. } => true,
             _ => false,
@@ -754,6 +758,7 @@ fn conversions_to_integers_end_where_those_of_arm_do() {
             Inst::FpToInt { size, fbits, .. } => (size, fbits),
             Inst::VFixed { esz, fbits, .. } => (esz, fbits),
             Inst::Fjcvtzs { .. } => (Size::D, 0),
+            Inst::Fp1 { size, .. } => (size, 0),
             _ => (lanes_of(&inst).0, 0),
         };
         // Vd or Rd is 2, and the source V1.
@@ -1260,6 +1265,72 @@ fn moves_and_signs_never_ask_the_runtime() {
                 &plan,
             );
             assert!(unit.relocs.is_empty(), "{inst}");
+        }
+    }
+}
+
+/// JavaScript engines ask with FRINT32Z whether a number is an integer of 32 bits, so what is none is common.
+#[test]
+fn a_number_out_of_reach_is_rounded_without_help() {
+    let words = forms().into_values().flatten().filter(|&word| {
+        use Fp1Op::{Rint32X, Rint32Z, Rint64X, Rint64Z};
+        matches!(
+            decode(word),
+            Inst::Fp1 {
+                op: Rint32X | Rint32Z | Rint64X | Rint64Z,
+                ..
+            }
+        )
+    });
+    let words: Vec<u32> = words.collect();
+    assert_eq!(words.len(), 8, "{words:x?}");
+    let mut window = Box::new([0; WINDOW_BYTES]);
+    for word in words {
+        let Inst::Fp1 { size, .. } = decode(word) else {
+            continue;
+        };
+        let infinity = power_of_two(size, if size == Size::S { 128 } else { 1024 });
+        let numbers = [
+            power_of_two(size, 3) + 1,
+            power_of_two(size, 63),
+            power_of_two(size, 80),
+            infinity,
+            infinity | infinity >> 1,
+        ];
+        for number in numbers.map(|n| [n, n | 1 << (size.bits() - 1)]).concat() {
+            // The smallest integer of 64 bits is told from its neighbours by the runtime.
+            if number == power_of_two(size, 63) | 1 << (size.bits() - 1) {
+                continue;
+            }
+            // Of v2 from v1, and subs x1, x1, #1 and b.ne to it.
+            let words = [word | 1 << 5 | 2, 0xf100_0421, 0x54ff_ffc1];
+            let plan = Plan::new(Features::default());
+            let translator = Counting(Translator::new(plan.clone()), 0);
+            let mut tester = Tester::new(translator, plan).unwrap();
+            let mut before = State {
+                x: [0; 31],
+                sp: 0,
+                pc: CODE_AT,
+                nzcv: 0,
+                v: [0; 32],
+                fpcr: 0,
+                fpsr: 0,
+            };
+            (before.x[1], before.v[1]) = (1000, number.into());
+            let (after, _) = expected(&before, &words[..1]);
+            let mut now = before;
+            let mut memory = Window {
+                at: WINDOW_AT,
+                bytes: &mut window,
+            };
+            let outcome = tester.run(&words, &mut now, &mut memory);
+            let what = decode(word);
+            assert_eq!(
+                (outcome, now.x[1], now.v, now.fpsr),
+                (Outcome::Done, 0, after.v, after.fpsr),
+                "{what} of {number:x}"
+            );
+            assert_eq!(tester.translator().1, 0, "{what} of {number:x}");
         }
     }
 }
