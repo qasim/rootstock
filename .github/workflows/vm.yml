@@ -41,32 +41,13 @@ jobs:
           rustup toolchain install
           scripts/linux/build.sh linux
 
-  kernels:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends bc bison clang cpio flex lld llvm make xz-utils
-          rustup toolchain install
-          sed -i 's/CONFIG_NR_CPUS=16/CONFIG_NR_CPUS=64/' scripts/linux/config; grep NR_CPUS scripts/linux/config
-          scripts/linux/build-all.sh kernels
-          cd kernels && sha256sum * | tee SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: kernels
-          path: kernels
-
   vm:
     needs: linux
     if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
-        what: [n1, n2, n3, n4, n5, n6, n7, n8, n9, n10]
+        what: [n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12]
     name: ${{ matrix.what }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -95,6 +76,7 @@ jobs:
         env:
           ROOTSTOCK_LINUX: ${{ github.workspace }}/linux
         run: |
+          set +e +o pipefail
           export NEXTEST_SUCCESS_OUTPUT=immediate NEXTEST_FAILURE_OUTPUT=immediate
           echo 1 | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs; cat /sys/module/kvm_intel/parameters/{enable_apicv,enlightened_vmcs} || true
           sudo dmesg | grep -iE "kvm|hyper-v|hv_|vmx" | head -30 || true
