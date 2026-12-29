@@ -2,6 +2,8 @@
 # instructions miss what the CPU waits for. A part that is slower makes no job red, its line begins with "SPEED slower". One that takes a multiple of
 # the best that it ever took does, however many releases have had that: "SPEED over". Only a run that got to its end says "SPEED done". GitHub's
 # /dev/kvm is itself in a virtual machine, so ways out of the guest cost a multiple there.
+#
+# And a build and a real compiler, as whole programs, against the last version whatever interface it speaks: scripts/programs/compare.sh.
 name: Speed
 
 on:
@@ -81,3 +83,84 @@ jobs:
           while read -r other; do before+=(--before "others/$other"); done < others.list
           read -ra cases <<< "$CASES"
           cargo xtask case --rounds "$ROUNDS" "${before[@]}" "${cases[@]}"
+
+  # Other people's programs, built from their makers' source for both CPUs. They stay in the cache, which only the workflows here read.
+  programs:
+    if: inputs.cases == ''
+    strategy:
+      matrix:
+        include:
+          - { cpu: amd64, on: ubuntu-26.04 }
+          - { cpu: arm64, on: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: made
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: made-${{ matrix.cpu }}
+          key: programs-${{ matrix.cpu }}-${{ hashFiles('scripts/programs/build.sh', 'scripts/programs/enlarge.py', 'scripts/programs/src/*') }}
+      - if: steps.made.outputs.cache-hit != 'true'
+        env:
+          CPU: ${{ matrix.cpu }}
+        run: |
+          mkdir "made-$CPU"
+          docker run --rm --volume "$PWD/scripts/programs:/source:ro" --volume "$PWD/made-$CPU:/made" alpine:3.20 sh /source/build.sh
+          sudo chown -R "$USER" "made-$CPU"
+
+  builds:
+    needs: programs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: linux
+          key: linux-${{ hashFiles('scripts/linux/*') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: made-amd64
+          key: programs-amd64-${{ hashFiles('scripts/programs/build.sh', 'scripts/programs/enlarge.py', 'scripts/programs/src/*') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: made-arm64
+          key: programs-arm64-${{ hashFiles('scripts/programs/build.sh', 'scripts/programs/enlarge.py', 'scripts/programs/src/*') }}
+          fail-on-cache-miss: true
+      - id: large
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: large
+          key: programs-large-${{ hashFiles('scripts/programs/*.sh', 'scripts/programs/enlarge.py', 'scripts/programs/src/*', 'scripts/programs/large/*') }}
+      - name: The programs of both CPUs in one place
+        run: |
+          mkdir programs
+          cp -r made-arm64/. made-amd64/. programs/
+          [ -d large ] || sh scripts/programs/large.sh large programs
+          sudo chmod 666 /dev/kvm
+      - name: A build and a compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMITS: ${{ inputs.commits }}
+          ROOTSTOCK_LINUX: ${{ github.workspace }}/linux
+          CARGO_TERM_COLOR: never
+        run: |
+          last=$(gh release list --limit 1000 --json tagName,isDraft,publishedAt --jq '[.[] | select((.isDraft | not) and (.tagName | test("^v[0-9]")))]
+            | sort_by(.publishedAt) | last | .tagName')
+          for other in ${COMMITS:-$last}; do
+            echo "With $other:"
+            git worktree add --detach "$RUNNER_TEMP/other" "$other"
+            scripts/programs/compare.sh "$RUNNER_TEMP/other" programs large
+            git worktree remove --force "$RUNNER_TEMP/other"
+          done
