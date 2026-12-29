@@ -59,10 +59,10 @@ mod whp;
 pub use calls::End;
 pub use image::flat;
 pub use linux::{Linux, Placed};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use machine::Saved;
 #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub use machine::{Control, Machine, Outcome};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use machine::{Saved, Wide};
 
 /// The device tree that a kernel gets in this machine, without first programs or random bytes.
 #[must_use]

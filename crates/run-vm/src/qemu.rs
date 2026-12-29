@@ -4,7 +4,7 @@
 //! What [`Machine`] says of the monitor's heap and cache does not hold here, as QEMU has sizes of its own.
 use crate::Error;
 use crate::calls::End;
-use crate::machine::{Control, Devices, Machine, Outcome, Saved, Terminal, Watcher, lock};
+use crate::machine::{Control, Devices, Machine, Outcome, Saved, Terminal, Watcher, Wide, lock};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -147,6 +147,9 @@ pub(crate) fn run(machine: Machine, program: &Path) -> Result<Outcome, Error> {
     let lacks = machine.without_steal_time || machine.without_deadline || machine.without_hyperv;
     if lacks || !machine.waits_inside {
         return Err(Error::new("QEMU uses all that the host's KVM has"));
+    }
+    if machine.wide == Wide::Always {
+        return Err(Error::new("QEMU has no wide machine"));
     }
     if machine.engine.at != 0 {
         return Err(Error::new("QEMU's `virt` has no AES engine"));

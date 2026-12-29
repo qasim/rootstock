@@ -3,7 +3,7 @@
 #
 #   scripts/linux/build.sh DIRECTORY
 #
-# DIRECTORY gets Image-16k, Image-4k and initramfs.cpio. It takes some ten minutes on four CPUs, and needs curl, clang, lld, make, flex, bison,
+# DIRECTORY gets Image-16k, Image-4k, Image-4k-48 and initramfs.cpio. It takes some fifteen minutes on four CPUs, and needs curl, clang, lld, make, flex, bison,
 # bc, perl, cpio, xz and binutils, on Linux of any kind of CPU. Linux and BusyBox come from their own makers' places, as they are, each by the
 # checksum below. Both are under the GPL, version 2: whoever hands the files on hands on the sources too.
 set -euo pipefail
@@ -32,13 +32,15 @@ tar xJf "$work/linux.tar.xz" -C "$work/linux" --strip-components=1
 
 # No name of the machine that built it, and no time: the same files each time.
 export ARCH=arm64 LLVM=1 KBUILD_BUILD_USER=rootstock KBUILD_BUILD_HOST=rootstock KBUILD_BUILD_TIMESTAMP=2026-01-01
-for size in 16k 4k; do
+for size in 16k 4k 4k-48; do
   out=$work/$size
   mkdir "$out"
-  # The monitor has 47 bits of address for each half, and Linux offers 39 below that with 4 KiB.
+  # With 47 bits of address or fewer a machine stays as it is, and Linux offers 39 below that with 4 KiB. With 48, which most distributions
+  # have, it becomes a wide one.
   case $size in
     16k) echo "CONFIG_ARM64_16K_PAGES=y"; echo "CONFIG_ARM64_VA_BITS_47=y" ;;
     4k) echo "CONFIG_ARM64_4K_PAGES=y"; echo "CONFIG_ARM64_VA_BITS_39=y" ;;
+    4k-48) echo "CONFIG_ARM64_4K_PAGES=y"; echo "CONFIG_ARM64_VA_BITS_48=y" ;;
   esac > "$work/size"
   cat "$from/config" "$work/size" > "$work/wanted"
   make -s -C "$work/linux" O="$out" KCONFIG_ALLCONFIG="$work/wanted" allnoconfig

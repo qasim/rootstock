@@ -78,6 +78,8 @@ fn the_header_has_the_same_numbers() {
     assert_eq!(number("MONITOR_VECTOR"), abi::VECTOR as u64);
     assert_eq!(number("MONITOR_PORT"), abi::PORT as u64);
     assert_eq!(number("MONITOR_MAX_CPUS"), abi::MAX_CPUS as u64);
+    assert_eq!(number("MONITOR_WIDE"), abi::WIDE as u64);
+    assert_eq!(number("MONITOR_MAY_WIDEN"), abi::MAY_WIDEN as u64);
     assert_eq!(number("MONITOR_ALIVE_STEP"), abi::ALIVE_STEP);
     assert_eq!(number("MONITOR_ITEMS"), abi::ITEMS);
     assert_eq!(number("MONITOR_FINDS_KVM"), abi::FINDS_KVM.into());
@@ -97,6 +99,7 @@ fn the_header_has_the_same_numbers() {
         ("MONITOR_CALL_REFUSED", abi::Call::Refused),
         ("MONITOR_CALL_READ", abi::Call::Read),
         ("MONITOR_CALL_FITS", abi::Call::Fits),
+        ("MONITOR_CALL_WIDER", abi::Call::Wider),
     ] {
         assert_eq!(number(name), call as u64);
     }

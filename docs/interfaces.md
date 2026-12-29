@@ -944,9 +944,9 @@ and `STTR`**: ring 0 would reach it, and so a kernel copy from user memory could
 - CR0.AM stays 0, as AC in ring 3 would otherwise mean alignment faults.
 
 **Addresses.** Both halves are 47 bits. The ARM system may give its low half 48, as Linux does for its map of physical addresses while it starts: what is mapped from 2^47 up is done by hand. The monitor and all translated code live in one top-level slot (512 GiB) of the high half, chosen where the guest's kernel has none (on a wide machine in a fixed one of the low half), and
-position-independent. A guest kernel with more than 47 bits is refused (build test Linux with 16 KiB pages and 47 bits, or 4 KiB and 39).
+position-independent. A guest kernel with 48 bits gets a wide machine, where the VMM can make one, and is refused where not. One with 52 is refused.
 
-**A wide machine** runs a kernel with 48 bits of address in each half. **No VMM can ask for one yet**: until all that follows is there, such a kernel is refused. All it costs is its own: it has a register plan of its own (`Plan::wide`), with a number of its own, so its units and those of its translation files are nobody else's,
+**A wide machine** runs a kernel with 48 bits of address in each half. Nobody knows beforehand what a kernel will ask for, so a machine begins as any other and becomes a wide one by the call wider (below, at the calls), once. All it costs is its own: it has a register plan of its own (`Plan::wide`), with a number of its own, so its units and those of its translation files are nobody else's,
 and without it units are what they are here, byte for byte. x86 has 48 bits for both halves together, so they lie on the same addresses, and a constant that is added to each ARM address leads there:
 
 | | ARM's | what is added | x86's |
@@ -1063,8 +1063,8 @@ pub fn tlbi(crm: u16, op2: u16, value: u64, r: &Regime) -> Option<(Op, bool)>;  
   order, while x86 lets a load go before an earlier store elsewhere: two vCPUs that signal to each other through such memory alone could see that. We accept it, as nobody uses a screen like that. The VMM changes the table while it holds all vCPUs, counts `Shared.plain_changes` up and leaves
   each an interrupt. So whoever still has the old place mapped gives that up before it runs ARM code again: none runs while the VMM writes, units run with interrupts on, and one that sleeps in `hlt` wakes by it.
   **What ARM forbids of a device's memory works there**: an unaligned access and `DC ZVA` are no faults, and exclusives are those of memory. We accept that, so only memory that the VMM itself has for a device is given, as for a screen, and never that of a real device behind it.
-- `out` to port 0x5e00 asks the VMM: off, reset, crash, log, parked, ready, save, no state, refused, read, and fits.
-- **What an ARM system asks for and this machine doesn't have** ends the machine by the call refused, with one sentence in the log, a line that begins with `monitor: this kernel`: its own addresses have 48 bits, for one. Other vCPUs may write lines behind it. It is no crash, so the VMM shows that sentence and no registers.
+- `out` to port 0x5e00 asks the VMM: off, reset, crash, log, parked, ready, save, no state, refused, read, fits, and wider.
+- **What an ARM system asks for and this machine doesn't have** ends the machine by the call refused, with one sentence in the log, a line that begins with `monitor: this kernel`: its page tables are big-endian, for one. Other vCPUs may write lines behind it. It is no crash, so the VMM shows that sentence and no registers.
 - **No vCPU ever touches memory that a file stands behind, to read or to write.** The host takes the pages of a file back when its memory runs short, and then the touch waits for the disk, the whole vCPU with it: a macOS start has had its vCPUs
   asleep for 15 to 85 % of the time that way. A write may sleep too: while the page is on its way to the disk, or because too much waits to be written. So no file is mapped into the virtual machine: not the
   translation file, and none that the VMM may add. What is in a file comes and goes through anonymous memory, and what needs a disk is for threads of the VMM that no vCPU waits for. The guest's own memory and the monitor's are anonymous too.
@@ -1108,6 +1108,9 @@ pub fn tlbi(crm: u16, op2: u16, value: u64, r: &Regime) -> Option<(Op, bool)>;  
   - **What makes it another machine:** its vCPUs and SPIs by number, `ram`, `firmware`, `gicd`, `gicr`, `counter_hz`, `pa_bits`, and the place and interrupt of the engine have to be as they were. The CPU doesn't: the state has the guest's identity registers with it, and the monitor shows those again, not its own.
     It refuses the state if one of their fields promises what it, or this host's CPU, can't do. By Arm's rule for these registers a higher value has all that a lower one has; a field for which that isn't so has to be equal.
     So a newer monitor or CPU goes on with an old state, and one that has lost a feature doesn't.
+  - **A machine becomes a wide one in the same way.** `Boot.wide` is `MAY_WIDEN` where the VMM knows this, and `WIDE` in a wide machine. A vCPU whose kernel turns on 48 bits of its own addresses, in a machine that may widen, makes the call wider and waits
+    for a park as one that sleeps does, behind the instruction that asked. The VMM parks all, as to save, and leaves RAM, devices, the translation file and what `level` and `raised` say where they are. Only the monitor's own memory is made anew, for a start with
+    the state and `WIDE`. If it is being saved just then, that comes first: the state is a good one, and the vCPU doesn't call again, so the VMM remembers that it was asked. The state doesn't say whether its machine was wide: one of a wide machine that is given to a monitor with `MAY_WIDEN` makes the call at once. A reset begins with `MAY_WIDEN`.
   - The bytes' form has a number. A monitor with a new one reads the one before it too, and refuses all others by their number.
   - **If the bytes are not for this machine**, the monitor makes the call no state, before anything of the guest's has changed, with the reason in its log. The VMM may then start anew.
   - **To look before anything is given up.** A state that doesn't fit is to be refused while it is loaded, before the VMM marks it as used and before anything on a disk has changed. So the VMM starts the vCPUs once with `Boot.looks_only` not 0,

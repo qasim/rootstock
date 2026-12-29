@@ -11,7 +11,7 @@ mod tests {
     use abi::{Registers, Span};
     use bare::{CASES, COMPARED, ENGINE, LOAD, PROGRAMS, Program, RAM, RAM_LEN, RESTS_AT};
     use image::Image;
-    use run_vm::{Control, End, Linux, Machine, Outcome, Saved, flat};
+    use run_vm::{Control, End, Linux, Machine, Outcome, Saved, Wide, flat};
     use std::collections::{BTreeMap, BTreeSet};
     use std::io::{Read as _, Write as _};
     use std::ops::RangeInclusive;
@@ -28,6 +28,8 @@ mod tests {
     /// `regions`: programs whose tables differ in pages that are global share units and lookup entries for them,
     /// and so run each other's code.
     const NOT_YET: &[&str] = &[];
+    /// What the monitor says of a machine that its kernel has made a wide one.
+    const WIDENED: &str = "the machine goes on as a wide one";
 
     /// Whether there are machines with another CPU than the host's, and such as macOS's. The one that is made in QEMU has the host's CPU, and
     /// its firmware is where Linux has it.
@@ -69,10 +71,11 @@ mod tests {
     ) -> (Option<String>, String) {
         let mut machine = of_program(monitor, programs, number, program).listen(listen);
         set(&mut machine);
-        let is_wide = machine.wide;
+        let begins_wide = machine.wide == Wide::Always;
         let outcome = machine.run().unwrap();
         println!("{}: {:?}", program.name, outcome.took);
         regions(&outcome.log);
+        let is_wide = begins_wide || outcome.log.contains(WIDENED);
         let wrong = judge::judge(program, &outcome, is_wide);
         (wrong, outcome.log)
     }
@@ -754,7 +757,9 @@ mod tests {
                 machine.firmware = (1 << 20, vec![0; 1 << 16]);
             }
             machine.without_avx512 = self == Homes::MacOsWithoutAvx512;
-            machine.wide = self == Homes::Wide;
+            if self == Homes::Wide {
+                machine.wide = Wide::Always;
+            }
         }
     }
 
@@ -1024,7 +1029,6 @@ mod tests {
         a_program_finds_page_tables_beside_a_block_that_comes_and_goes 1
     }
 
-    /// xorshift64.
     /// The monitor is in the same 48 bits of address as the two halves of the guest, and each access asks whether its address is there. One that
     /// did not would read what the monitor has, or change it.
     #[test]
@@ -1032,7 +1036,7 @@ mod tests {
     fn a_wide_machine_gives_what_is_mapped_where_the_monitor_is() {
         let number = CASES.iter().position(|of| of.name == "parts").unwrap();
         let mut machine = Machine::new(flat(&file("ROOTSTOCK_MONITOR")).unwrap());
-        machine.wide = true;
+        machine.wide = Wide::Always;
         machine.heap = heap();
         machine.ram = Span {
             at: RAM,
@@ -1053,6 +1057,23 @@ mod tests {
         assert!(told.into_iter().all(is_right));
     }
 
+    /// Nobody tells the machine what its kernel will ask for. Once it does, a new monitor goes on behind that instruction.
+    #[test]
+    #[ignore = "needs /dev/kvm, the monitor and the ARM programs: cargo xtask vm; not in QEMU: it has no wide machine"]
+    fn a_machine_goes_on_as_a_wide_one_when_its_kernel_asks_for_48_bits() {
+        let monitor = flat(&file("ROOTSTOCK_MONITOR")).unwrap();
+        let programs = file("ROOTSTOCK_BARE_WIDE");
+        for name in ["paging-4k", "code", "wide"] {
+            let number = PROGRAMS.iter().position(|of| of.name == name).unwrap();
+            let program = &PROGRAMS[number];
+            let (wrong, log) = run_told(&monitor, &programs, number, program, |_| (), |_, _| ());
+            assert_eq!(wrong, None, "{name}");
+            assert_eq!(log.matches(WIDENED).count(), 1, "{log}");
+            assert_eq!(log.matches("goes on from a state").count(), 1, "{log}");
+        }
+    }
+
+    /// xorshift64.
     fn random(state: &mut u64) -> u64 {
         *state ^= *state << 13;
         *state ^= *state >> 7;

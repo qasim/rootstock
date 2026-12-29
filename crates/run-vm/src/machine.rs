@@ -25,9 +25,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-pub(crate) type Watcher<'a> = Box<dyn FnMut(&str, &Control) + Send + 'a>;
+type Watching<'a> = dyn FnMut(&str, &Control) + Send + 'a;
+pub(crate) type Watcher<'a> = Box<Watching<'a>>;
 type Look<'a> = Box<dyn FnMut(&[Registers]) + 'a>;
-pub(crate) type Shows<'a> = Box<dyn FnMut(&[u8]) + Send + 'a>;
+type Showing<'a> = dyn FnMut(&[u8]) + Send + 'a;
+pub(crate) type Shows<'a> = Box<Showing<'a>>;
 /// A terminal at the serial port: what somebody types there, and who shows what the ARM system writes.
 pub(crate) struct Terminal<'a> {
     pub(crate) typed: Receiver<Vec<u8>>,
@@ -127,6 +129,18 @@ impl std::fmt::Debug for Saved {
     }
 }
 
+/// Whether an ARM kernel may use 48 bits of address in its own half, and not 47 at most: [`abi::Boot::wide`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wide {
+    /// One that asks for it is refused.
+    Never,
+    /// Once it asks for it, the machine goes on as a wide one, in a new monitor.
+    #[default]
+    WhenAsked,
+    /// From the start.
+    Always,
+}
+
 /// What to run. [`Machine::new`] has a default for all but the monitor.
 pub struct Machine<'a> {
     pub cpus: u32,
@@ -184,8 +198,8 @@ pub struct Machine<'a> {
     /// It doesn't go on from there: the monitor only looks whether it could, and it ends by [`End::Fits`] or [`End::NoState`]. The translation
     /// file is left alone.
     pub looks_only: bool,
-    /// The ARM kernel may use 48 bits of address in its own half: `abi::Boot::wide`.
-    pub wide: bool,
+    /// Whether the ARM kernel may use 48 bits of address in its own half.
+    pub wide: Wide,
     /// It is suspended when it has been ready for so long, if it runs so long. That ends it here, by [`End::Suspended`]. QEMU's counts from
     /// when it was let go, and is suspended once its monitor has started, if that is later.
     pub suspend: Option<Duration>,
@@ -614,6 +628,8 @@ struct Common<'a> {
     ended: Condvar,
     /// Since when the monitor is, for the first ARM instruction.
     ready: OnceLock<Instant>,
+    /// The monitor has asked for a [wide](Wide) machine.
+    wider: AtomicBool,
     /// The number of the last park, and how many vCPUs have stopped for it.
     parked: Mutex<(u32, u32)>,
     /// Of each vCPU that KVM tells of.
@@ -635,9 +651,9 @@ struct Text<'a> {
     /// How much of `console` the listener has heard.
     heard: usize,
     cpus: BTreeMap<u32, String>,
-    watcher: Watcher<'a>,
-    listener: Watcher<'a>,
-    shows: Option<Shows<'a>>,
+    watcher: &'a mut Watching<'a>,
+    listener: &'a mut Watching<'a>,
+    shows: Option<&'a mut Showing<'a>>,
 }
 
 pub(crate) fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -831,7 +847,7 @@ impl<'a> Machine<'a> {
             look: None,
             from: None,
             looks_only: false,
-            wide: false,
+            wide: Wide::default(),
             suspend: None,
             host_sleeps: None,
             is_there: None,
@@ -902,6 +918,28 @@ impl<'a> Machine<'a> {
             return qemu::run(self, program.as_ref());
         }
         clock::check()?;
+        let (first, wider) = self.run_once()?;
+        if !wider {
+            return Ok(first);
+        }
+        self.wide = Wide::Always;
+        self.from = first.saved;
+        self.limit = self.limit.saturating_sub(first.took);
+        self.suspend = self.suspend.map(|after| after.saturating_sub(first.ran));
+        let host_sleeps = self.host_sleeps.take();
+        self.host_sleeps = host_sleeps.map(|(after, by)| (after.saturating_sub(first.ran), by));
+        let (last, _) = self.run_once()?;
+        Ok(Outcome {
+            log: first.log + &last.log,
+            took: first.took + last.took,
+            ran: first.ran + last.ran,
+            waits: (first.waits.0 + last.waits.0, first.waits.1 + last.waits.1),
+            ..last
+        })
+    }
+
+    /// Until this monitor ends, and whether it ended so that the machine goes on as a wide one.
+    fn run_once(&mut self) -> Result<(Outcome, bool), Error> {
         let from = self.from.take();
         if let Some(linux) = self.linux.take_if(|_| from.is_none()) {
             let placed = linux.place(self.cpus, self.ram)?;
@@ -1037,14 +1075,21 @@ impl<'a> Machine<'a> {
             counted &= vcpu.count(&self.count);
         }
 
-        let (typed, shows) = self.terminal.map(|t| (t.typed, t.shows)).unzip();
+        let (typed, shows) = match &mut self.terminal {
+            Some(Terminal { typed, shows }) => (Some(typed), Some(shows.as_mut() as _)),
+            None => (None, None),
+        };
         let text = Text {
             log: Log::default(),
-            heard: console.len(),
+            // A line that it had begun is still to be heard.
+            heard: console
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |at| at + 1),
             console,
             cpus: BTreeMap::new(),
-            watcher: self.watcher,
-            listener: self.listener,
+            watcher: self.watcher.as_mut(),
+            listener: self.listener.as_mut(),
             shows,
         };
         let store = store
@@ -1071,23 +1116,25 @@ impl<'a> Machine<'a> {
             end: Mutex::new(None),
             ended: Condvar::new(),
             ready: OnceLock::new(),
+            wider: AtomicBool::new(false),
             parked: Mutex::default(),
             exits: vcpus.iter().filter_map(Fd::counts).collect(),
             counters: counted.then_some(self.count.len()),
             turns: Turns::new(vcpus.len() as u32),
         };
         let ticks = |seconds: i64| seconds.wrapping_mul(tsc_hz as i64).cast_unsigned();
-        let sleep = self.host_sleeps.map(|(after, by)| (after, ticks(by)));
+        let mut sleep = self.host_sleeps.map(|(after, by)| (after, ticks(by)));
         let started = Instant::now();
-        let how = run_all(
+        let (how, wider) = run_all(
             &common,
             &vcpus,
             self.limit,
-            self.look,
-            (self.suspend, self.is_there),
-            sleep,
+            self.look.as_mut(),
+            (self.suspend, self.is_there.as_mut()),
+            &mut sleep,
             (self.forgets, typed),
         );
+        self.host_sleeps = self.host_sleeps.filter(|_| sleep.is_some());
         let took = started.elapsed();
         let ran = common.ready.get().map_or(Duration::ZERO, Instant::elapsed);
         common.take_log();
@@ -1136,7 +1183,7 @@ impl<'a> Machine<'a> {
                 "run-vm: one read of the translation file took {longest:?}"
             );
         }
-        Ok(Outcome {
+        let outcome = Outcome {
             timeline: timeline(&log)
                 .and_then(|(at, len)| common.low.copy(at, len))
                 .unwrap_or_default(),
@@ -1154,7 +1201,8 @@ impl<'a> Machine<'a> {
                 Duration::from_micros(common.asleep.load(SeqCst)),
             ),
             saved,
-        })
+        };
+        Ok((outcome, wider))
     }
 
     fn firmware(&self) -> Span {
@@ -1197,7 +1245,11 @@ impl<'a> Machine<'a> {
             own_cpus,
             mwait_leaves: (!waits_inside).into(),
             looks_only: self.looks_only.into(),
-            wide: self.wide.into(),
+            wide: match self.wide {
+                Wide::Never => 0,
+                Wide::WhenAsked => abi::MAY_WIDEN,
+                Wide::Always => abi::WIDE,
+            },
             ..Boot::default()
         };
         let (boot, end) = start::place(&self.monitor, &boot)?;
@@ -1320,16 +1372,17 @@ fn start_state(vcpu: &Fd, number: u32) -> Result<(), Error> {
     vcpu.set_runnable()
 }
 
-/// Runs every vCPU on a thread of its own until something ends the machine or the limit passes.
+/// Runs every vCPU on a thread of its own until something ends the machine or the limit passes. And whether it is suspended only to go on as a
+/// wide one.
 fn run_all(
     common: &Common,
     vcpus: &[Fd],
     limit: Duration,
-    mut look: Option<(Duration, Look)>,
-    (mut suspend, mut is_there): (Option<Duration>, Option<IsThere>),
-    mut sleep: Option<(Duration, u64)>,
-    (forgets, typed): (Option<Duration>, Option<Receiver<Vec<u8>>>),
-) -> End {
+    mut look: Option<&mut (Duration, Look)>,
+    (mut suspend, mut is_there): (Option<Duration>, Option<&mut IsThere>),
+    sleep: &mut Option<(Duration, u64)>,
+    (forgets, typed): (Option<Duration>, Option<&mut Receiver<Vec<u8>>>),
+) -> (End, bool) {
     extern "C" fn nothing(_: libc::c_int) {}
     let signal = libc::SIGRTMIN();
     // SAFETY: all zero is a valid value of this structure: no flags, so that a signal ends a call.
@@ -1383,7 +1436,7 @@ fn run_all(
         }
         if let Some(typed) = typed {
             scope.spawn(move || {
-                Terminal::types(&typed, &common.stop, |bytes| {
+                Terminal::types(typed, &common.stop, |bytes| {
                     Control(Devices::Own(common.devices(None))).send(bytes)
                 });
             });
@@ -1415,6 +1468,7 @@ fn run_all(
             }
             let wait = look.as_ref().map_or(left, |(every, _)| left.min(*every));
             let wait = sleep.map_or(wait, |(after, _)| wait.min(after));
+            let is_wider = || common.wider.load(SeqCst);
             let is_ready = common.ready.get();
             let suspends = suspend.zip(is_ready);
             let suspends = suspends.map(|(after, since)| after.saturating_sub(since.elapsed()));
@@ -1423,14 +1477,20 @@ fn run_all(
             // Until it is ready there is nothing to wait for but that.
             let becomes =
                 || suspend.is_some() && is_ready.is_none() && common.ready.get().is_some();
-            if let Some(end) = common.wait(wait, becomes) {
-                break end;
+            if let Some(end) = common.wait(wait, || becomes() || is_wider()) {
+                break (end, false);
+            }
+            if is_wider() {
+                common.suspend(vcpus.len() as u32, None);
+                let end = common.wait(Duration::ZERO, || false);
+                let end = end.unwrap_or_else(|| End::Broken("no wide machine".to_owned()));
+                break (end.clone(), end == End::Suspended);
             }
             if becomes() {
                 continue;
             }
             if is_first {
-                panicked = common.suspend(vcpus.len() as u32, is_there.as_mut());
+                panicked = common.suspend(vcpus.len() as u32, is_there.as_deref_mut());
                 suspend = is_ready.map(|since| since.elapsed() + TRIES);
                 continue;
             }
@@ -1439,7 +1499,7 @@ fn run_all(
                     panicked = common.look(vcpus.len() as u32, look);
                 }
                 // It may have been put off since.
-                _ if left == Duration::ZERO => break End::Late,
+                _ if left == Duration::ZERO => break (End::Late, false),
                 _ => {}
             }
         };
@@ -1625,6 +1685,10 @@ fn call(common: &Common, number: u32, value: u32) {
         Asked::Log => common.take_log(),
         Asked::Ready => {
             common.ready.get_or_init(Instant::now);
+            common.changed();
+        }
+        Asked::Wider => {
+            common.wider.store(true, SeqCst);
             common.changed();
         }
         Asked::Parked => {

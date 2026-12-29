@@ -4,6 +4,7 @@
 //! [`system`](crate::system)'s.
 use alloc::boxed::Box;
 use alloc::vec;
+use core::convert::Infallible;
 use core::hint::cold_path;
 use core::mem::replace;
 use core::sync::atomic::{
@@ -90,6 +91,8 @@ const SLEEPS: u8 = 2;
 
 /// The vCPUs may look at their switches.
 static MADE: AtomicBool = AtomicBool::new(false);
+/// The VMM knows that the monitor is ready. A vCPU that goes on from a state may run ARM code before that.
+pub(crate) static TOLD: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_made() -> bool {
     MADE.load(SeqCst)
@@ -109,7 +112,7 @@ pub(crate) fn make() {
     let begins = saved.map_or(Begins::Anew, |_| Begins::FromAState);
     system::make(saved.map(|saved| saved.shown()));
     let firmware = start::boot().firmware;
-    let plan = if start::boot().wide != 0 {
+    let plan = if start::boot().is_wide() {
         Plan::for_wide(percpu::features())
     } else if firmware.len != 0 && firmware.at == APPLES_FIRMWARE {
         Plan::for_macos(percpu::features())
@@ -256,7 +259,11 @@ pub(crate) fn boot(number: u32) -> ! {
     if let Some((pc, x0)) = orders {
         host.system.start(vcpu, pc, x0);
     } else {
+        // Should it need a wide machine, which a monitor's state doesn't say, it is behind nothing: it goes on at its own place.
+        let pc = vcpu.cpu.pc;
+        vcpu.cpu.pc = pc.wrapping_sub(4);
         host.follow(vcpu);
+        vcpu.cpu.pc = pc;
         // It may have been set, and a `wfe` more is no matter.
         host.events = EVENTS.load(Relaxed).wrapping_sub(1);
     }
@@ -476,7 +483,7 @@ impl Site {
 pub(crate) fn reset() -> Registers {
     Registers {
         pa_bits: start::boot().pa_bits,
-        wide: start::boot().wide != 0,
+        wide: start::boot().is_wide(),
         ..Registers::default()
     }
 }
@@ -540,7 +547,11 @@ impl Monitor {
     pub(crate) fn translate(&mut self, vcpu: &mut Vcpu, registers: &Registers) {
         // Seldom does it: for tables of an address space that has none.
         patience::may_wait();
-        let regime = Regime::new(registers).unwrap_or_else(refused);
+        let regime = match Regime::new(registers) {
+            Ok(regime) => regime,
+            Err(_) if may_widen(registers) => self.widen(vcpu),
+            Err(why) => refused(why),
+        };
         let before = replace(&mut self.regime, regime);
         if !keeps_mappings(&before, &regime) {
             self.shadow.drop_all(&self.here);
@@ -549,6 +560,24 @@ impl Monitor {
         let ready = &mut vcpu.private.ready[El::El0 as usize];
         // EL1 leaves the code it is in after each write of such a register, and one that is only noted leads to no other code.
         self.codes.follow(shared(), (&before, &self.regime), ready);
+    }
+
+    /// The machine goes on in a new monitor, as a wide one, from behind this instruction. Here it ends.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "at the start alone, for microseconds"
+    )]
+    fn widen(&mut self, vcpu: &mut Vcpu) -> ! {
+        log::log!(
+            "monitor: this kernel uses 48 bits of address: the machine goes on as a wide one"
+        );
+        // The first vCPU is about to do it, and waits for nobody.
+        while !TOLD.load(Acquire) {
+            core::hint::spin_loop();
+        }
+        x86::call_vmm(abi::Call::Wider);
+        // As one that sleeps, it does what others ask of it, and parks.
+        match self.sleep(vcpu, After::Next, None, |_, _| None::<Infallible>) {}
     }
 
     fn enter_space(&mut self) {
@@ -753,7 +782,7 @@ impl Monitor {
             let vectors = || percpu::me().way.vectors();
             // SAFETY: the vCPU is between two units, and goes there now or not at all.
             stop.homes.may_go_on(&vcpu.cpu, homes(), vectors)
-                && (start::boot().wide == 0 || runtime::have_been_asked(&vcpu.cpu, false))
+                && (!start::boot().is_wide() || runtime::have_been_asked(&vcpu.cpu, false))
                 && unsafe { cache().again(self.here.number, &stop.place) }
         })
     }
@@ -911,7 +940,7 @@ impl Monitor {
     pub(crate) fn fill(&mut self, vcpu: &mut Vcpu, va: u64, write: bool) -> Result<bool, Failed> {
         let access = if write { Access::Write } else { Access::Read };
         // In a wide machine only `LDTR` and its like have the CPU look for an address of the low half in EL1.
-        let is_users = start::boot().wide != 0 && va >> 63 == 0;
+        let is_users = start::boot().is_wide() && va >> 63 == 0;
         let user = El::of(vcpu.private.ctx) == El::El0 || is_users;
         let pan = pan(&self.regime, vcpu);
         let filled = self
@@ -926,7 +955,7 @@ impl Monitor {
 
     /// The ARM address that code of a level meant by one of x86's. `open`: EL1 may reach the pages of programs.
     pub(crate) fn arm_address(&self, at: u64, el: El, open: bool) -> u64 {
-        if start::boot().wide == 0 {
+        if !start::boot().is_wide() {
             return at;
         }
         // The tests of a stretch keep each kind of access to its own parts.
@@ -1190,7 +1219,7 @@ impl Monitor {
     fn watch_for_event(&mut self, vcpu: &Vcpu) {
         let first = vcpu.cpu.excl_val[0] as u8;
         let mut watched = None;
-        if let Some(address) = vcpu.cpu.exclusive_address(start::boot().wide != 0) {
+        if let Some(address) = vcpu.cpu.exclusive_address(start::boot().is_wide()) {
             // How many bytes it read is not known. A lock's lowest one changes with every owner.
             let _ = self.parts(vcpu, address, 1, Access::Read, |piece, _, _| {
                 if let Piece::Ram(at) = piece {
@@ -1665,7 +1694,7 @@ impl Host for Monitor {
     unsafe fn enter(&mut self, vcpu: &mut Vcpu, frame: &mut Frame) -> Left {
         patience::done();
         apart::pass();
-        let open = start::boot().wide == 0 && !pan(&self.regime, vcpu);
+        let open = !start::boot().is_wide() && !pan(&self.regime, vcpu);
         self.tell_units(vcpu);
         let own: *mut Monitor = self;
         percpu::me().way.serve(Some(own));
@@ -2059,7 +2088,7 @@ fn pan(regime: &Regime, vcpu: &Vcpu) -> bool {
 
 /// The same by the registers alone: whether AC is 0 in EL1. In a wide machine it is, but where a unit sets it for itself.
 pub(crate) fn closed(vcpu: &Vcpu) -> bool {
-    start::boot().wide != 0
+    start::boot().is_wide()
         || vcpu.private.pan != 0 && vcpu.private.regs[Place::Sctlr as usize] & 1 != 0
 }
 
@@ -2090,6 +2119,15 @@ fn copy(from: u64, to: &mut [u32]) -> bool {
 }
 
 /// The ARM system wants page tables that this machine can't have. That is no fault of the monitor's, and the machine ends without a crash.
+/// Whether all that these registers lack is a wide machine, and the VMM can make this one wide.
+fn may_widen(registers: &Registers) -> bool {
+    let wide = Registers {
+        wide: true,
+        ..*registers
+    };
+    start::boot().wide == abi::MAY_WIDEN && Regime::new(&wide).is_ok()
+}
+
 fn refused(refused: Refused) -> Regime {
     log::log!("monitor: {refused}");
     x86::call_vmm(abi::Call::Refused);

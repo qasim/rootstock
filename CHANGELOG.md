@@ -28,6 +28,8 @@ QEMU, must have the same one.
 ### Added
 
 - The header `monitor_abi.h` lists what the monitor asks of a CPU, `MONITOR_NEEDS`, for a program that says beforehand whether a PC can run it.
+- Linux kernels with 48 bits of address start on x86-64, by `run-vm`. Most distributions build their standard arm64 kernel so, and until now you needed another one. In QEMU they
+  are still refused, until reims-vgpu's QEMU knows the call that this needs.
 
 ## 0.1.0-beta.5 - 2026-12-29
 

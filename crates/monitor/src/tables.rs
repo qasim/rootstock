@@ -102,7 +102,7 @@ pub(crate) fn shadow(number: usize) -> Shadow {
     let ours = unsafe { reach(at).cast::<u64>().read() };
     let here = Here { number };
     let mut shadow = Shadow::new(&here, MEMORY.get().shape, number, Some((slot, ours)));
-    if start::boot().wide != 0 {
+    if start::boot().is_wide() {
         shadow.widen(&here);
     }
     shadow
@@ -196,7 +196,7 @@ impl Hardware for Here {
     }
 
     fn forget(&self, va: u64) {
-        let at = if start::boot().wide != 0 {
+        let at = if start::boot().is_wide() {
             state::wide::to_x86(va)
         } else {
             Some(va)

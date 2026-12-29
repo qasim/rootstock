@@ -42,6 +42,10 @@ pub const MONITOR_SLOTS: Range<u64> = 288..352;
 /// The one that it takes in a wide machine, whose addresses are moved: always the same one, as each access of the ARM system's asks whether
 /// it is for that. It is part 300 of the ARM system's low half and part 298 of its high one, and Linux has nothing in either by itself.
 pub const WIDE_SLOT: u64 = 44;
+/// In [`Boot::wide`].
+pub const WIDE: u32 = 1;
+/// In [`Boot::wide`]. Nobody knows beforehand what a kernel will ask for, so machines begin with this.
+pub const MAY_WIDEN: u32 = 2;
 /// vCPUs at most, with the monitor's own one.
 pub const MAX_CPUS: u32 = 64;
 /// How far apart the vCPUs' numbers at [`Shared::alive_at`] are, so that no two of them write to one line of a cache.
@@ -233,8 +237,9 @@ pub struct Boot {
     /// Not 0 where the CPU leaves the machine for `mwait` and `mwaitx`, and so doesn't wait in them. The VMM knows it: it asks KVM to have them stay,
     /// and KVM may not offer that. 0 as well from a VMM that says nothing of it.
     pub mwait_leaves: u32,
-    /// Not 0: the ARM kernel may use 48 bits of address in its own half, and not 47 at most. All that this costs falls on such machines alone, so
-    /// it is for kernels that do.
+    /// [`WIDE`]: the ARM kernel may use 48 bits of address in its own half, and not 47 at most. All that this costs falls on such machines alone, so
+    /// it is for kernels that do. [`MAY_WIDEN`]: it isn't so yet, and the VMM knows [`Call::Wider`]. 0: neither. A VMM from before there were any
+    /// writes nothing here.
     pub wide: u32,
     /// 0.
     pub free_396: u32,
@@ -244,6 +249,10 @@ pub struct Boot {
 }
 
 impl Boot {
+    pub const fn is_wide(&self) -> bool {
+        self.wide == WIDE
+    }
+
     /// Where the VM has an ARM physical address.
     pub const fn guest_physical(&self, arm: u64) -> u64 {
         if arm < 1 << 32 {
@@ -467,6 +476,10 @@ pub enum Call {
     Read = 10,
     /// The machine can go on from [`Boot::state`], for which [`Boot::looks_only`] has asked. It does not return.
     Fits = 11,
+    /// The ARM kernel wants 48 bits of address in its own half, and [`Boot::wide`] is [`MAY_WIDEN`]. The VMM is to suspend the machine as for
+    /// `Shared::park`, and to have a new monitor go on from there at once, with [`WIDE`]. Memory, devices and the translation file stay as they are.
+    /// It returns at once, and the vCPU waits for that park. Several vCPUs may call it. A reset begins with [`MAY_WIDEN`] again.
+    Wider = 12,
 }
 
 const _: () = {

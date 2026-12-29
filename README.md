@@ -67,10 +67,9 @@ that CPU. Programs that mostly make system calls or start others run at 30 % to 
   machine's.
 - On an Intel CPU with the fault called Meltdown, a program in the guest may be able to read the guest's kernel. The
   monitor's log says so unless the CPU reports that it is free of it.
-- On x86-64 a guest's kernel may use 47 bits of address, and the monitor refuses one that uses 48 as it starts. Many distributions
-  build their standard arm64 kernel for 4 KiB pages and 48 bits. Of those that we tried, Debian's installer and OpenWrt's were
-  refused. Alpine's `vmlinuz-virt` and `vmlinuz-lts` have 48 bits in their configuration, and we have not started them. Alpine's `vmlinuz-rpi`, with 39 bits, and
-  Debian's kernel with 16 KiB pages start, unmodified.
+- On x86-64 a guest whose kernel uses 48 bits of address runs slower than one with 47 or fewer: 17 programs took 5.0 % more in the middle and
+  19 % at most. Many distributions build their standard arm64 kernel so. `run-vm` starts them ([which ones](crates/run-vm/README.md#linux-from-a-distribution));
+  reims-vgpu's QEMU still refuses them, as it doesn't know the call yet that this needs.
 - When other programs keep the PC busy, the guest waits noticeably for its turn.
 - With a program such as Chrome open, dragging and scrolling in macOS can stutter, more so with more virtual processors than the CPU has fast cores. When a
   large program is started for the first time, all of macOS can stand still for a moment.
