@@ -1325,8 +1325,12 @@ impl<'a> Kept<'a> {
 
     /// Has the host read ahead what the last run that began like this one wanted of the file at first, and what came to it since. A machine
     /// that goes on has it read what the last start wanted as well, behind that: nobody may have used the one before for its first minute.
+    /// Never the newest batches where they are another translator's, or may be: all units there would be read for nothing.
     fn read_ahead(&self) {
-        let (first, end) = (self.new.lock().ring.first(), self.since);
+        let (first, end, had_another) = {
+            let ring = &self.new.lock().ring;
+            (ring.first(), self.since, ring.old().is_some())
+        };
         let mut newest = end.saturating_sub((AHEAD / ALIGN) as u64);
         let mut ranges = Vec::new();
         let start = Some(Begins::Anew).filter(|&start| self.begins != start);
@@ -1335,12 +1339,15 @@ impl<'a> Kept<'a> {
             ranges.extend(told.ranges);
             newest = newest.max(told.place);
         }
+        let is_others = matches!(self.found, Found::Others(_)) || had_another && ranges.is_empty();
         if ranges.is_empty() {
             // Nobody knows which blocks of the table: without its rows none of the units is of use.
             let [_, table] = self.table.shape().used(self.wide.load(Ordering::Relaxed));
             ranges.push(table);
         }
-        ranges.extend(self.blocks.pieces(newest.clamp(first, end)..end));
+        if !is_others {
+            ranges.extend(self.blocks.pieces(newest.clamp(first, end)..end));
+        }
         ranges.retain(|range| !range.is_empty());
         for some in ranges.chunks(AT_ONCE) {
             while !self.file.ready() {
@@ -5711,6 +5718,42 @@ mod tests {
         // One of them once more, and then the other.
         disk = run_by(run_by(disk, by(4)), by(5));
         assert_eq!((has_by(&disk, by(4)), has_by(&disk, by(5))), (all, all));
+    }
+
+    #[test]
+    fn nobody_has_the_units_of_another_translator_read_ahead() {
+        // Of all that was handed over, so many bytes that are no part of the table.
+        let ahead = |disk: &Disk| {
+            let kept = Kept::open(disk, IDENTITY, few_rows(4));
+            let units = kept.new.lock().ring.shape().end() as usize * ALIGN;
+            drop(kept);
+            let ranges = take(&mut *disk.ahead.lock().unwrap());
+            let of_units = ranges.iter().filter(|its| its.start >= units);
+            of_units.map(ExactSizeIterator::len).sum::<usize>()
+        };
+        let other_cpu = Identity { cpu: 5, ..IDENTITY };
+        let one = |disk: Disk, identity, minutes| {
+            let kept = Kept::open(&disk, identity, few_rows(4));
+            for page in PAGES {
+                let its = PageDigest(page + 100 * identity.units + 1000 * identity.cpu);
+                kept.put(its, Ctx(0), 3, &unit_by(1), &WORDS);
+            }
+            for minute in 0..minutes {
+                kept.rest(minute * FIRST, 1);
+            }
+            while !kept.save() {}
+            disk.restarted()
+        };
+        let [mine, other] = [by(IDENTITY.units), by(IDENTITY.units + 1)];
+        for (last, reads) in [(mine, true), (other, false), (other_cpu, false)] {
+            let disk = one(Disk::default(), last, 0);
+            assert_eq!(ahead(&disk) > 0, reads, "{last:?}");
+        }
+        // It ran once, but not for long enough to note what it wants: nearly all may still be the other's. Once it has, all is as ever.
+        let disk = one(one(Disk::default(), other, 0), mine, 0);
+        assert_eq!(ahead(&disk), 0);
+        let disk = one(disk, mine, 100);
+        assert!(ahead(&disk) > 0);
     }
 
     #[test]

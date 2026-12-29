@@ -16,6 +16,11 @@ QEMU, must have the same one.
 - Once the room for translated code was full, as it is after some minutes with many programs or an iOS simulator, one virtual processor at a time heard nothing for 5 to
   19 ms while it made room for more. Now it stops for whatever calls it.
 
+### Faster
+
+- The first start after an update no longer has the host read up to 4 GiB of the translation file ahead that the version before had written and the new
+  one can't use.
+
 ## 0.1.0-beta.5 - 2026-12-29
 
 Monitor ABI 8, as in 0.1.0-beta.4. The state of a suspended machine has the same form as in beta.4, so one that was suspended under
