@@ -61,6 +61,35 @@ mod tests {
         say_hello([20], |_| ());
     }
 
+    #[test]
+    #[ignore = "needs /dev/kvm; in QEMU too"]
+    fn trial_many() {
+        for cpus in [8, 12, 16] {
+            let mut machine = selftest(1, cpus);
+            machine.limit = Duration::from_secs(400);
+            #[cfg(target_os = "linux")]
+            { machine.without_deadline = true; }
+            let since = std::time::Instant::now();
+            let outcome = machine.watch(|line, control| if line == "raise line 70" { control.line(70, true).unwrap(); }).run().unwrap();
+            println!("trial_many {cpus}: {:?} after {:?}", outcome.end, since.elapsed());
+            outcome.log.lines().filter(|l| l.contains("crash") || l.contains("late") || l.contains("early")).for_each(|l| println!("trial_many: {l}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs /dev/kvm; in QEMU too"]
+    fn trial_late() {
+        for without in [false, true, false, true] {
+            let mut machine = selftest(11, 1);
+            machine.limit = Duration::from_secs(100);
+            #[cfg(target_os = "linux")]
+            { machine.without_deadline = without; }
+            let outcome = machine.run().unwrap();
+            println!("without deadline: {without}");
+            outcome.log.lines().filter(|l| l.contains("late") || l.contains("deadline")).for_each(|l| println!("trial_late: {l}"));
+        }
+    }
+
     fn say_hello<const N: usize>(counts: [u32; N], change: fn(&mut Machine)) {
         for cpus in counts {
             let mut lines = vec![];

@@ -472,6 +472,7 @@ impl<'a> Machine<'a> {
             arm_x0: self.arm_x0,
             tsc_hz: whp::tsc_hz()?,
             apic_hz: whp::apic_hz()?,
+            free_392: u32::from(std::env::var_os("TRIAL_COUNT").is_some()),
             firmware,
             own_cpus,
             // Nothing says whether they do, and a CPU that has them may.

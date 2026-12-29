@@ -181,6 +181,19 @@ pub(super) fn timer(number: u32) -> ! {
             }
         },
     );
+    for (name, wait) in [("late by, after 20 us", 20), ("late by, after 100 us", 100), ("late by, after 1 ms", 1000), ("late by, after 10 ms", 10_000), ("late by, after 0 us", 0), ("late by, after 50 us", 50)] {
+        let mut early = 0;
+        sample(name, 1, || {
+            let before = taken(apic::TIMER);
+            let at = now() + us(wait);
+            apic::deadline(at);
+            while taken(apic::TIMER) == before { sleep(); }
+            let came = now();
+            early += u32::from(came < at);
+            came.saturating_sub(at)
+        });
+        log::log!("{name}: early {early}");
+    }
     apic::deadline(0);
     end(number)
 }

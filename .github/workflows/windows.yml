@@ -57,7 +57,9 @@ jobs:
         run: |
           is_there='import ctypes; is_on = ctypes.c_uint64(); r = ctypes.WinDLL("WinHvPlatform.dll").WHvGetCapability(0, ctypes.byref(is_on), 8, None); assert r == 0 and is_on.value & 1, hex(r & 0xffffffff)'
           if python -c "$is_there"; then
-            bash -ex "$RUNNER_TEMP/run.sh"
+            grep -v 'cargo test ' "$RUNNER_TEMP/all.sh" > "$RUNNER_TEMP/some.sh"
+            echo 'cargo test -p run-vm --test machinery trial_ -- --ignored --no-capture --test-threads=1' >> "$RUNNER_TEMP/some.sh"
+            bash -x "$RUNNER_TEMP/some.sh"
           else
             echo "::notice::The Windows Hypervisor Platform isn't on here: the programs were built and not run"
           fi

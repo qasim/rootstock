@@ -51,7 +51,7 @@ pub(crate) fn has_deadline() -> bool {
 
 /// Decides by which timer the vCPUs go. For the first one, before any has its controller on.
 pub(crate) fn choose(boot: &abi::Boot) {
-    if !has_deadline() {
+    if !has_deadline() || boot.free_392 == 1 {
         RATE.store(rate(boot.apic_hz, boot.tsc_hz), Relaxed);
     }
 }
