@@ -1,0 +1,56 @@
+#!/bin/sh
+# The first program of Debian's kernel here. Debian's own dpkg sets the system up, its own apt installs more, and that is put to use.
+# The last line of the console says whether all went well.
+export PATH=/usr/sbin:/usr/bin HOME=/root LC_ALL=C DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t tmpfs tmp /tmp
+say() { read -r up _ < /proc/uptime; echo "guest: $up s: $*"; }
+off() { sleep 1; echo o > /proc/sysrq-trigger; sleep 60; }
+fell() { tail -n 40 /tmp/log; say "FAILED: $*"; off; }
+
+say "a shell on $(uname -r), with pages of $(getconf PAGE_SIZE) bytes and $(nproc) vCPUs"
+cd /packages || fell "no packages"
+: > /var/lib/dpkg/status
+# In the order of Debian's own installer: some packages' scripts need these.
+for first in base-passwd base-files dpkg libc6 perl-base mawk debconf; do
+  dpkg --force-depends --install "${first}"_*.deb > /tmp/log 2>&1 || fell "$first"
+done
+# shellcheck disable=SC2046 # Names of files without blanks.
+dpkg --force-depends --force-overwrite --force-confold --skip-same-version --unpack $(cat base) > /tmp/log 2>&1 || fell "to unpack the base"
+dpkg --force-confold --configure -a > /tmp/log 2>&1 || dpkg --force-confold --configure -a > /tmp/log 2>&1 || fell "to set the base up"
+say "dpkg has set up $(wc -l < ./base) packages"
+
+# shellcheck disable=SC2046
+apt-get install -y --no-install-recommends $(sed 's,^,./,' more) > /tmp/log 2>&1 || fell "apt"
+dpkg --audit > /tmp/log
+[ ! -s /tmp/log ] || fell "some packages are not whole"
+[ "$(dpkg --list | grep -c '^ii')" = "$(cat base more | wc -l)" ] || fell "not all packages are there"
+say "apt has installed $(wc -l < ./more) more"
+
+cat > /tmp/numbers.py << 'PYTHON'
+import hashlib, sqlite3
+rows = sqlite3.connect(":memory:")
+rows.execute("create table numbers(number, digest)")
+rows.executemany("insert into numbers values(?, ?)", ((n, hashlib.sha256(str(n).encode()).hexdigest()) for n in range(20000)))
+print(*rows.execute("select sum(number), substr(min(digest), 1, 16), substr(max(digest), 1, 16) from numbers").fetchone())
+PYTHON
+python3 /tmp/numbers.py > /tmp/log 2>&1
+[ "$(cat /tmp/log)" = "199990000 00037f39cf870a1f fff81139a7dd8a3a" ] || fell "Python"
+cat > /tmp/numbers.c << 'C'
+#include <stdio.h>
+int main(void) {
+  unsigned long number = 1, sum = 0;
+  for (int turn = 0; turn < 1000000; turn++) {
+    number = number * 6364136223846793005ul + 1;
+    sum ^= number >> 17;
+  }
+  printf("%lx\n", sum);
+}
+C
+{ gcc -O2 -o /tmp/numbers /tmp/numbers.c && /tmp/numbers; } > /tmp/log 2>&1
+[ "$(cat /tmp/log)" = ad7e7b1112 ] || fell "gcc"
+say "Python, SQLite and gcc give the right numbers"
+echo "guest: all is well"
+off
