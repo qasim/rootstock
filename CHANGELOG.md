@@ -18,6 +18,12 @@ Monitor ABI 8, as before.
 - A line in the log when the guest starts a CPU that the machine doesn't have, with the number that it asked for, and one when the guest resets the machine, with how long after its start.
 - A machine with more vCPUs than the monitor's memory is enough for is refused as it starts, with a sentence that says so. Before, the monitor ended with "memory allocation failed" as one of them was started.
   The 1 GiB that QEMU gives at the least is enough for 64.
+- The header `monitor_abi.h` lists what the monitor asks of a CPU, `MONITOR_NEEDS`, for a program that says beforehand whether a PC can run it.
+
+### Fixed
+
+- Under Windows the monitor starts on AMD's CPUs too, where it ended with "the CPU has no the TSC deadline timer". The program that starts it passes on how fast the other timer counts, `apic_hz`, and `MONITOR_COUNTS` in the
+  monitor's header says that it can go by that. What has run there so far is in [windows.md](docs/windows.md#amds-cpus). The accelerator for QEMU isn't public yet.
 
 ## 0.1.0-beta.5 - 2026-12-29
 

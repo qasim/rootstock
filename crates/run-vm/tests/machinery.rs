@@ -38,25 +38,34 @@ mod tests {
     #[test]
     #[ignore = "needs /dev/kvm and the monitor: cargo xtask vm; in QEMU too"]
     fn vcpus_say_hello_take_faults_and_interrupts_and_end() {
-        say_hello([1, 2, 4]);
+        say_hello([1, 2, 4], |_| ());
+    }
+
+    /// On Windows the timer is such a one with AMD's CPUs, and nothing here can choose.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs /dev/kvm and the monitor: cargo xtask vm; not in QEMU: it uses the timer that KVM has"]
+    fn vcpus_whose_timers_only_count_down_say_hello_and_take_interrupts_too() {
+        say_hello([1, 4], |machine| machine.without_deadline = true);
     }
 
     #[test]
     #[ignore = "needs /dev/kvm and the monitor: cargo xtask vm; in QEMU too"]
     fn many_vcpus_say_hello_take_faults_and_interrupts_and_end() {
-        say_hello([16]);
+        say_hello([16], |_| ());
     }
 
     #[test]
     #[ignore = "needs /dev/kvm and the monitor: cargo xtask vm; in QEMU too"]
     fn more_vcpus_than_most_hosts_have_say_hello_take_faults_and_interrupts_and_end() {
-        say_hello([20]);
+        say_hello([20], |_| ());
     }
 
-    fn say_hello<const N: usize>(counts: [u32; N]) {
+    fn say_hello<const N: usize>(counts: [u32; N], change: fn(&mut Machine)) {
         for cpus in counts {
             let mut lines = vec![];
             let mut machine = selftest(1, cpus);
+            change(&mut machine);
             if cpus == 4 {
                 // Half of it is more than the large pieces of single frames have addresses for at first.
                 machine.heap = 256 << 20;

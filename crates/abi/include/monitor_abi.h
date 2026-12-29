@@ -28,12 +28,40 @@
 /* What cpu_numbers may be: vCPU 16 is 0x100 in MPIDR_EL1, or 0x10. */
 #define MONITOR_CPUS_BY_16 0
 #define MONITOR_CPUS_IN_A_ROW 1
+/* There as well: it needs no TSC deadline timer, if the boot has apic_hz. */
+#define MONITOR_COUNTS 0x2000
+
+/*
+ * What the monitor asks for of its CPU at the start, and ends without, as cpuid says it in subleaf 0: name, leaf, register, bit.
+ * The timer of apic_hz isn't in it: KVM says apart that it makes one for every CPU.
+ */
+#define MONITOR_NEEDS(NEED) \
+    NEED("time-stamp counter of a constant rate", 0x80000007, edx, 8) \
+    NEED("x2APIC", 0x1, ecx, 21) \
+    NEED("XSAVE", 0x1, ecx, 26) \
+    NEED("CMPXCHG16B", 0x1, ecx, 13) \
+    NEED("SSE4.2", 0x1, ecx, 20) \
+    NEED("POPCNT", 0x1, ecx, 23) \
+    NEED("PCLMULQDQ", 0x1, ecx, 1) \
+    NEED("AES", 0x1, ecx, 25) \
+    NEED("FMA", 0x1, ecx, 12) \
+    NEED("F16C", 0x1, ecx, 29) \
+    NEED("MOVBE", 0x1, ecx, 22) \
+    NEED("LZCNT", 0x80000001, ecx, 5) \
+    NEED("AVX2", 0x7, ebx, 5) \
+    NEED("BMI1", 0x7, ebx, 3) \
+    NEED("BMI2", 0x7, ebx, 8) \
+    NEED("FSGSBASE", 0x7, ebx, 0) \
+    NEED("SMEP", 0x7, ebx, 7) \
+    NEED("SMAP", 0x7, ebx, 20) \
+    NEED("NX", 0x80000001, edx, 20) \
+    NEED("SYSCALL", 0x80000001, edx, 11)
 
 typedef struct MonitorImageHeader {
     uint8_t jump[8];
     uint64_t magic;
     uint32_t version;
-    /* How many vCPUs of its own it has work for, 0 or 1, and MONITOR_FINDS_KVM, MONITOR_LOOKS and MONITOR_NUMBERS_CPUS. */
+    /* How many vCPUs of its own it has work for, 0 or 1, and MONITOR_FINDS_KVM, MONITOR_LOOKS, MONITOR_NUMBERS_CPUS and MONITOR_COUNTS. */
     uint32_t own_cpus;
     uint64_t memory;
 } MonitorImageHeader;
@@ -86,6 +114,10 @@ typedef struct MonitorBoot {
     uint32_t own_cpus;
     /* Not 0 where the CPU leaves the machine for mwait and mwaitx: KVM did not take KVM_X86_DISABLE_EXITS_MWAIT. */
     uint32_t mwait_leaves;
+    uint32_t free_392;
+    uint32_t free_396;
+    /* The rate at which the timer of the vCPUs' APICs counts, undivided: for a CPU without a TSC deadline timer. 0: not told. */
+    uint64_t apic_hz;
 } MonitorBoot;
 
 #define MONITOR_LOG_LEN (16384 - 496)
@@ -174,7 +206,7 @@ enum MonitorCall {
 };
 
 static_assert(sizeof(MonitorImageHeader) == 32, "MonitorImageHeader");
-static_assert(sizeof(MonitorBoot) == 392, "MonitorBoot");
+static_assert(sizeof(MonitorBoot) == 408, "MonitorBoot");
 static_assert(offsetof(MonitorBoot, image) == 16, "image");
 static_assert(offsetof(MonitorBoot, shared) == 64, "shared");
 static_assert(offsetof(MonitorBoot, low_base) == 96, "low_base");
@@ -186,6 +218,7 @@ static_assert(offsetof(MonitorBoot, engine) == 192, "engine");
 static_assert(offsetof(MonitorBoot, state) == 368, "state");
 static_assert(offsetof(MonitorBoot, own_cpus) == 384, "own_cpus");
 static_assert(offsetof(MonitorBoot, mwait_leaves) == 388, "mwait_leaves");
+static_assert(offsetof(MonitorBoot, apic_hz) == 400, "apic_hz");
 static_assert(sizeof(MonitorEngineKey) == 40, "MonitorEngineKey");
 static_assert(offsetof(MonitorEngine, key) == 16, "key");
 static_assert(sizeof(MonitorShared) == 16384, "MonitorShared");

@@ -755,7 +755,7 @@ mod tests {
     /// What else a part's programs have as users have it, by the part's number alone: a run that fails does so again with the same.
     #[derive(Clone, Copy, Debug)]
     struct Rest {
-        /// A CPU without PCID and without SHA, as the older ones of PCs are.
+        /// A CPU without PCID and without SHA, as the older ones of PCs are, and one whose timer only counts down, as Windows has it on AMD's.
         is_old: bool,
         /// A host whose KVM can't throw a vCPU out for another one, as before Linux 5.17: each answer to a TLBI is waited for.
         is_host_old: bool,
@@ -776,6 +776,7 @@ mod tests {
 
         fn set(self, machine: &mut Machine<'_>, path: &Path) {
             (machine.without_sha, machine.without_pcid) = (self.is_old, self.is_old);
+            machine.without_deadline = self.is_old;
             machine.without_hyperv = self.is_host_old;
             if self.is_kept {
                 machine.own_cpu = false;
@@ -2454,6 +2455,8 @@ mod tests {
             if guest.1 > 1 && has_other_machines() {
                 as_macos_has_it(&mut machine);
             }
+            // The others have the timer that KVM makes for each CPU.
+            machine.without_deadline = guest.1 == 1 && has_other_machines();
             let outcome = machine.listen(|line, _| println!("{line}")).run().unwrap();
             println!(
                 "{}, vCPUs: {}: {:?} after {:?}",

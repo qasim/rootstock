@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use crate::percpu::me;
-use crate::x86::{MSR_TSC_DEADLINE, rdmsr, rdtsc};
+use crate::x86::rdtsc;
 use crate::{apic, log, patience, quiet, start};
 
 /// What a vCPU is woken for.
@@ -99,8 +99,7 @@ fn is_ahead(deadline: u64) -> bool {
 
 /// Runs `halt`, which is to end at `deadline` at the latest if that is not 0, and notes what came before its end.
 pub(crate) fn halted(deadline: u64, halt: impl FnOnce()) {
-    // SAFETY: the register can always be read.
-    let set = unsafe { rdmsr(MSR_TSC_DEADLINE) };
+    let set = apic::set_to();
     if is_ahead(deadline) {
         BEFORE[1].fetch_add((set != deadline).into(), Relaxed);
     }

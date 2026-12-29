@@ -5,8 +5,12 @@
 //! access leaves the machine for some 0.8 us. So the end of an interrupt is told in memory where KVM looks for it there
 //! ([its documentation](https://docs.kernel.org/virt/kvm/x86/msr.html), under `MSR_KVM_EOI_EN`), and the timer is set
 //! no more often than it must be: [`deadline_by`](crate::rest::deadline_by).
+//!
+//! The timer is set by the time-stamp counter's value at which it is to come. KVM has that for any CPU. Windows has it only where the CPU
+//! itself does, so not on AMD's. There the timer counts down at a rate of its own, from what [`count`] makes of that value.
 use core::arch::asm;
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicU32, AtomicU64};
 
 use crate::counts::{self, Exit, Them, What};
 use crate::hearing;
@@ -29,21 +33,62 @@ const SPURIOUS_VECTOR: u32 = 0x80f;
 const COMMAND: u32 = 0x830;
 const TIMER_ENTRY: u32 = 0x832;
 const DEADLINE_MODE: u64 = 2 << 17;
+/// The count that the timer begins with once this is written, and how far it is.
+const COUNT: u32 = 0x838;
+const LEFT: u32 = 0x839;
+const DIVIDE: u32 = 0x83e;
+const BY_ONE: u64 = 0b1011;
 #[cfg(feature = "selftest")]
 const PERIODIC: u64 = 1 << 17;
+
+/// How far the timer counts while the time-stamp counter goes on by 2^32, or 0 where the timer goes by that counter itself.
+static RATE: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the timer can be set by the time-stamp counter.
+pub(crate) fn has_deadline() -> bool {
+    x86::cpuid(1, 0).ecx & 1 << 24 != 0
+}
+
+/// Decides by which timer the vCPUs go. For the first one, before any has its controller on.
+pub(crate) fn choose(boot: &abi::Boot) {
+    if !has_deadline() {
+        RATE.store(rate(boot.apic_hz, boot.tsc_hz), Relaxed);
+    }
+}
+
+const fn rate(apic_hz: u64, tsc_hz: u64) -> u64 {
+    ((apic_hz as u128) << 32).div_ceil(tsc_hz as u128) as u64
+}
+
+/// What the timer has to count so that it comes when the time-stamp counter reaches `at`, or at most a count later. It has 32 bits: a time further
+/// off than they reach is asked for as the furthest, so the timer comes too early, and whoever is told looks at the clock and asks again.
+const fn count(now: u64, at: u64, rate: u64) -> u64 {
+    let counts = ((at - now) as u128 * rate as u128) >> 32;
+    if counts < u32::MAX as u128 {
+        counts as u64 + 1
+    } else {
+        u32::MAX as u64
+    }
+}
 
 /// Turns the controller on. Its number stays the vCPU's own, which the VMM gave it.
 pub(crate) fn init() {
     // SAFETY: every x86-64 CPU has the register.
     let base = unsafe { rdmsr(MSR_APIC_BASE) };
+    let mode = if RATE.load(Relaxed) == 0 {
+        DEADLINE_MODE
+    } else {
+        0
+    };
     for (register, value) in [
         (MSR_APIC_BASE, base | 1 << 11 | 1 << 10),
         (TASK_PRIORITY, 0),
         (SPURIOUS_VECTOR, 1 << 8 | u64::from(SPURIOUS)),
-        (TIMER_ENTRY, DEADLINE_MODE | u64::from(TIMER)),
+        (TIMER_ENTRY, mode | u64::from(TIMER)),
+        (DIVIDE, BY_ONE),
     ] {
-        // SAFETY: the VMM promises the controller, x2APIC mode, which the first write turns on, and
-        // the deadline timer; the vectors are ours and set up.
+        // SAFETY: the VMM promises the controller and x2APIC mode, which the first write turns on. The CPU has the
+        // deadline timer if that is asked for; the vectors are ours and set up.
         unsafe { wrmsr(register, value) };
     }
 }
@@ -170,18 +215,16 @@ pub(crate) fn timer_waits() {
 /// vCPU sleeps that it is to wake.
 #[cfg(feature = "selftest")]
 pub(crate) fn ticks(on: bool) {
-    const COUNT: u32 = 0x838;
-    const DIVIDE: u32 = 0x83e;
-    const BY_ONE: u64 = 0b1011;
     let (mode, count) = if on {
         (PERIODIC, 5_000_000)
-    } else {
+    } else if RATE.load(Relaxed) == 0 {
         (DEADLINE_MODE, 0)
+    } else {
+        (0, 0)
     };
     for (register, value) in [
         (COUNT, 0),
         (TIMER_ENTRY, mode | u64::from(TIMER)),
-        (DIVIDE, BY_ONE),
         (COUNT, count),
     ] {
         // SAFETY: the registers of the timer, whose vector is ours and set up.
@@ -194,6 +237,77 @@ pub(crate) fn ticks(on: bool) {
 pub(crate) fn deadline(at: u64) {
     me().timer.set(at);
     hearing::set();
+    let rate = RATE.load(Relaxed);
+    if rate != 0 {
+        return count_down(at, rate);
+    }
     // SAFETY: the register takes any value.
     counts::exit(Exit::Timer, || unsafe { wrmsr(MSR_TSC_DEADLINE, at) });
+}
+
+#[cold]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "makes a length of the time that the vCPU asks for"
+)]
+fn count_down(at: u64, rate: u64) {
+    let now = x86::rdtsc();
+    let counts = if at <= now { 0 } else { count(now, at, rate) };
+    // SAFETY: the register takes any value of 32 bits; 0 takes back what it was set to.
+    counts::exit(Exit::Timer, || unsafe { wrmsr(COUNT, counts) });
+    // Windows has the shortest count take 100 us.
+    if at != 0 && counts == 0 {
+        order();
+        let command = u64::from(me().number) << 32 | 1 << 14 | u64::from(TIMER);
+        // SAFETY: a fixed interrupt on a vector of ours, for this vCPU itself.
+        counts::exit(Exit::Timer, || unsafe { wrmsr(COMMAND, command) });
+    }
+}
+
+/// What the CPU itself has the timer set to, for the log: 0 once it has come.
+pub(crate) fn set_to() -> u64 {
+    if RATE.load(Relaxed) == 0 {
+        // SAFETY: the CPU has the timer, so the register can be read.
+        return unsafe { rdmsr(MSR_TSC_DEADLINE) };
+    }
+    // SAFETY: the register can always be read.
+    let left = unsafe { rdmsr(LEFT) };
+    if left == 0 { 0 } else { me().timer.get() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count, rate};
+
+    /// The timer comes no earlier than it is to, and at most by a count later, at the rates of real machines.
+    #[test]
+    fn a_count_reaches_the_time_and_no_further_than_the_next() {
+        for (apic_hz, tsc_hz) in [
+            (200_000_000, 2_445_433_403),
+            (200_000_000, 3_192_000_000),
+            (1_000_000_000, 4_491_000_000),
+            (1_000_000_000, 999_000_000),
+        ] {
+            let rate = rate(apic_hz, tsc_hz);
+            for n in 0..2000 {
+                let (now, wait) = (1 << 62 | n, n * n * n);
+                let counts = u128::from(count(now, now + wait, rate));
+                let (ends, due) = (
+                    counts * u128::from(tsc_hz),
+                    u128::from(wait) * u128::from(apic_hz),
+                );
+                assert!(ends >= due, "{wait} at {apic_hz} and {tsc_hz}: too early");
+                // One for the part of a count, and one as 0 isn't a count.
+                assert!(ends <= due + 2 * u128::from(tsc_hz), "{wait}: too late");
+            }
+        }
+    }
+
+    #[test]
+    fn a_time_out_of_reach_is_asked_for_in_parts() {
+        let rate = rate(1_000_000_000, 3_000_000_000);
+        for at in [1 << 40, u64::MAX] {
+            assert_eq!(count(0, at, rate), u32::MAX.into());
+        }
+    }
 }

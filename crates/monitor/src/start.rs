@@ -96,7 +96,7 @@ global_asm!(
     crash = const abi::Call::Crash as u32,
     stack = sym STACK,
     version = const abi::VERSION,
-    own = const own::WANTED | abi::FINDS_KVM | abi::LOOKS | abi::NUMBERS_CPUS,
+    own = const own::WANTED | abi::FINDS_KVM | abi::LOOKS | abi::NUMBERS_CPUS | abi::COUNTS,
     stack_size = const STACK_SIZE,
     first = sym first,
     tables = sym TABLES,
@@ -197,6 +197,7 @@ unsafe extern "C" fn first(at: *mut Boot) -> Crossing {
     // SAFETY: the VMM's tables map the page at its own address, until `set_shared` below.
     unsafe { log::set_shared(boot.shared.at as *mut u8) };
     check(boot);
+    apic::choose(boot);
     let mut boot = *boot;
     let (heap, cache) = (&mut boot.heap, &mut boot.cache);
     let end = cache.at + cache.len;
@@ -278,41 +279,17 @@ fn check(b: &Boot) {
             b.store_len
         ));
     }
-    let (basic, more, extended) = (
-        x86::cpuid(1, 0),
-        x86::cpuid(7, 0),
-        x86::cpuid(0x8000_0001, 0),
-    );
-    let power = x86::cpuid(0x8000_0007, 0);
-    let needs = [
-        ("x2APIC", basic.ecx & 1 << 21),
-        ("the TSC deadline timer", basic.ecx & 1 << 24),
-        // The guest's time is made of it, for all vCPUs alike.
-        ("time-stamp counter of a constant rate", power.edx & 1 << 8),
-        ("XSAVE", basic.ecx & 1 << 26),
-        ("CMPXCHG16B", basic.ecx & 1 << 13),
-        // What translated code counts on.
-        ("SSE4.2", basic.ecx & 1 << 20),
-        ("POPCNT", basic.ecx & 1 << 23),
-        ("PCLMULQDQ", basic.ecx & 1 << 1),
-        ("AES", basic.ecx & 1 << 25),
-        ("FMA", basic.ecx & 1 << 12),
-        ("F16C", basic.ecx & 1 << 29),
-        ("MOVBE", basic.ecx & 1 << 22),
-        ("LZCNT", extended.ecx & 1 << 5),
-        ("AVX2", more.ebx & 1 << 5),
-        ("BMI1", more.ebx & 1 << 3),
-        ("BMI2", more.ebx & 1 << 8),
-        ("FSGSBASE", more.ebx & 1),
-        ("SMEP", more.ebx & 1 << 7),
-        ("SMAP", more.ebx & 1 << 20),
-        ("NX", extended.edx & 1 << 20),
-        ("SYSCALL", extended.edx & 1 << 11),
-    ];
-    for (name, there) in needs {
-        if there == 0 {
-            log::crash(format_args!("the CPU has no {name}"));
+    for need in abi::NEEDS {
+        let all = x86::cpuid(need.leaf, 0);
+        let register = [all.eax, all.ebx, all.ecx, all.edx][need.register as usize];
+        if register >> need.bit & 1 == 0 {
+            log::crash(format_args!("the CPU has no {}", need.name));
         }
+    }
+    if !apic::has_deadline() && b.apic_hz == 0 {
+        log::crash(format_args!(
+            "the CPU has no TSC deadline timer, and nobody said how fast its other timer counts"
+        ));
     }
 }
 
