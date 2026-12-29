@@ -207,6 +207,7 @@ pub const CASES: &[Case] = cases! {
     "kicks" 4
     "late" 8
     "lookup" 1
+    "numbers" 1
     "own-page" 4
     "click" 4
     "opening" 4
