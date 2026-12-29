@@ -41,13 +41,32 @@ jobs:
           rustup toolchain install
           scripts/linux/build.sh linux
 
+  kernels:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends bc bison clang cpio flex lld llvm make xz-utils
+          rustup toolchain install
+          sed -i 's/CONFIG_NR_CPUS=16/CONFIG_NR_CPUS=64/' scripts/linux/config; grep NR_CPUS scripts/linux/config
+          scripts/linux/build-all.sh kernels
+          cd kernels && sha256sum * | tee SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernels
+          path: kernels
+
   vm:
     needs: linux
     if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
-        what: ${{ fromJSON(inputs.suite && format('["{0}"]', inputs.suite) || '["plain", "checks", "better"]') }}
+        what: [n1, n2, n3, n4, n5, n6, n7, n8, n9, n10]
     name: ${{ matrix.what }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -58,6 +77,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; grep -q 'Xeon(R) 6975P' /proc/cpuinfo
       - run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
@@ -74,12 +95,21 @@ jobs:
         env:
           ROOTSTOCK_LINUX: ${{ github.workspace }}/linux
         run: |
-          case $WHAT in plain) with= ;; *) with=--$WHAT ;; esac
-          began=$(date +%s)
-          if timeout 50m cargo xtask vm ${with:+"$with"} 2>&1 | tee vm.log; then
-            verdict=passed fell=-
-          else
-            verdict=FAILED
-            fell=$(sed -nE 's/^ +(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|LEAK-FAIL) +\[.*tests::([a-z_0-9:]+)$/\2/p' vm.log | sort -u | paste -sd, -)
-          fi
-          echo "VM-COUNT $WHAT $verdict ${fell:-before-the-tests} $((($(date +%s) - began + 30) / 60)) $(sed -n 's/^model name.*: //p;T;q' /proc/cpuinfo)"
+          export NEXTEST_SUCCESS_OUTPUT=immediate NEXTEST_FAILURE_OUTPUT=immediate
+          echo 1 | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs; cat /sys/module/kvm_intel/parameters/{enable_apicv,enlightened_vmcs} || true
+          sudo dmesg | grep -iE "kvm|hyper-v|hv_|vmx" | head -30 || true
+          ring() { cargo xtask vm more_than_16_vcpus_are_started > one.log 2>&1; }
+          sudo dmesg -C; TRIAL_BAD=1 ring || true; grep -E "REFUSED|Broken" one.log | head -5; echo "== a dump whose control fields were taken"; sudo dmesg -c | cut -c1-200 | head -75
+          TRIAL_NONE=1 ring || true; echo "== dumps of refused ones"; grep -E "REFUSED|Broken" one.log | head -5; sudo dmesg -c | cut -c1-200 | head -150
+          echo 0 | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs
+          end=$((SECONDS + 420)); declare -A good bad
+          while [ $SECONDS -lt $end ]; do for w in NONE AGAIN X2; do
+            if env TRIAL_$w=1 bash -c 'cargo xtask vm more_than_16_vcpus_are_started > one.log 2>&1'; then good[$w]=$((good[$w] + 1)); else bad[$w]=$((bad[$w] + 1)); fi
+            grep REFUSED one.log | sed "s/^ */$w /" >> all.log || true
+          done; done
+          for w in NONE AGAIN X2; do echo "REPEATED $w good ${good[$w]:-0} bad ${bad[$w]:-0}, refused $(grep -c "^$w " all.log)"; done
+          echo "by which time for the vCPU:"; grep "^AGAIN" all.log | grep -oE "its [0-9]+\." | sort | uniq -c | sort -rn | head
+          echo "by CPU:"; grep -oE "CPU [0-9]+, call" all.log | sort | uniq -c
+          echo "by rip:"; grep -oE "rip .*" all.log | sort | uniq -c | sort -rn | head -20
+          echo "by size:"; grep "^AGAIN" all.log | grep -oE "of [0-9]+," | sort | uniq -c
+          grep "^AGAIN" all.log | tail -60

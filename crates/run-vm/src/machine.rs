@@ -1301,6 +1301,9 @@ fn start_state(vcpu: &Fd, number: u32) -> Result<(), Error> {
     s.cr3 = TABLES;
     s.cr4 = 1 << 10 | 1 << 9 | 1 << 5;
     s.efer = 1 << 11 | 1 << 10 | 1 << 8;
+    if std::env::var_os("TRIAL_X2").is_some() {
+        s.apic_base |= 1 << 10;
+    }
     vcpu.set_sregs(&mut s)?;
     let start = Regs {
         rip: IMAGE,
@@ -1555,7 +1558,15 @@ fn run_one(common: &Common, number: u32, vcpu: &Fd) -> Result<(), Error> {
 fn run_loop(common: &Common, number: u32, vcpu: &Fd, page: *mut u8) -> Result<(), Error> {
     let run = page.cast::<Run>();
     let mut heard = 0;
+    let (mut entries, mut refused, begun) = (0u64, 0u32, Instant::now());
+    let has = |name: &str| std::env::var_os(name).is_some();
+    if has("TRIAL_BAD") && number == 0 {
+        let mut s = vcpu.sregs()?;
+        s.tr.kind = 3;
+        vcpu.set_sregs(&mut s)?;
+    }
     while !common.stop.load(SeqCst) {
+        entries += 1;
         common.turns.answer(number, vcpu, &mut heard);
         common.stands.wait(|| common.stop.load(SeqCst));
         if let Some((cpu, long)) = common.keeps_out
@@ -1606,6 +1617,18 @@ fn run_loop(common: &Common, number: u32, vcpu: &Fd, page: *mut u8) -> Result<()
             kvm::EXIT_INTR => (),
             kvm::EXIT_FAIL_ENTRY => {
                 let [reason, cpu, ..] = state.words;
+                refused += 1;
+                let regs = vcpu.regs().map_or(0, |regs| regs.rip);
+                let base = vcpu.sregs().map_or(0, |s| s.apic_base);
+                eprintln!(
+                    "REFUSED reason {reason:#x} vCPU {number} of {}, CPU {}, call {entries}, its {refused}., {} us after its thread began, rip {regs:#x}, apic {base:#x}",
+                    common.arm_cpus,
+                    cpu as u32,
+                    begun.elapsed().as_micros()
+                );
+                if has("TRIAL_AGAIN") && refused < 50 {
+                    continue;
+                }
                 // By the table of VM-instruction errors in Intel's manual. AMD's CPUs give none.
                 let why = match reason {
                     7 => " (on Intel: a control field is invalid, and KVM alone sets those)",
